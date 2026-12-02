@@ -258,6 +258,15 @@ class Sales_agent_interpreter
 }
 ```
 
+**Construido (carril B):** `interpret()` devuelve además `malformed`
+(`list<array{op:mixed, reason:string}>`, `reason` empieza por `malformed: `), con la misma forma que
+los descartes de A, para guardarlos juntos en `rejected_ops`. Si `stop_reason` no es `end_turn`, o el
+texto no es JSON válido, lanza `Ai_client_exception` (sin uso de fichas). `usage.input_tokens` =
+entrada sin caché + escrita en caché; `cached_tokens` = leída de caché; `output_tokens` incluye el
+razonamiento. `raw` = el JSON de `data`, para `model_output`. Las operaciones llegan normalizadas:
+ids enteros positivos, `quantity` texto con punto decimal o null (sin validar: eso es de A), `heard`
+de hasta 255.
+
 Las operaciones son las de `docs/Tecnico/agente-de-ventas.md` §5.2: `add`, `ask_choice`,
 `not_found`, `set_quantity`, `remove`, `answer`. El intérprete devuelve lo que dijo el modelo **sin
 validar contra la base**: validar es del carril A.
