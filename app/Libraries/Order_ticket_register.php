@@ -2,8 +2,6 @@
 
 namespace App\Libraries;
 
-use App\Models\Item;
-use App\Models\Item_kit;
 use App\Models\Order_ticket;
 use App\Models\Order_ticket_line;
 use Throwable;
@@ -204,13 +202,13 @@ class Order_ticket_register
     }
 
     /**
-     * One dish into the cart, exactly as the register would add it when the cashier types it.
+     * One dish into the cart, exactly as the register would add it when the cashier picks it.
      *
-     * A kit (its representative item has item_type ITEM_KIT) goes the way Sales::postAdd() adds one:
-     * the representative item in PRICE_MODE_KIT with the kit's price, print option and discount, then
-     * its components through add_item_kit(). One deliberate difference: postAdd() adds the components
-     * once whatever the kit quantity; here the quantity is passed as add_item_kit()'s multiplier, so
-     * two kits deduct the ingredients of two.
+     * The how lives in Register_line_adder, shared with the sales agent: a normal item through
+     * add_item(), a kit as its representative item plus its components, the components scaled by the
+     * quantity so two kits deduct the ingredients of two. The id is always handed over as an
+     * Item::id_token(): a bare id is read as a printed code first, and a dish whose id happened to be
+     * another product's code brought that other product into the sale.
      *
      * The catalogue price is used, as when the cashier adds the item. The ticket keeps the price it
      * was taken at -- that is what printed for the kitchen (D12) -- and a difference between the two
@@ -218,37 +216,13 @@ class Order_ticket_register
      *
      * Deleted items are included, the same way copy_entire_sale() reloads a tab: the dish was ordered
      * while it existed, and it still has to be charged.
+     *
+     * No discount is passed: a normal item goes in without one and a kit with its own, never the
+     * customer's or the business default.
      */
     private function add_line(Sale_lib $sale_lib, array $line, int $item_location): bool
     {
-        $item_id  = (string) $line['item_id'];
-        $quantity = (string) $line['quantity'];
-        $item     = model(Item::class)->get_info((int) $line['item_id']);
-
-        if ((int) ($item->item_type ?? ITEM) === ITEM_KIT) {
-            $item_kits   = model(Item_kit::class);
-            $item_kit_id = $item_kits->get_item_kit_id_for_item_id((int) $line['item_id']);
-
-            if ($item_kit_id === null) {
-                return false;
-            }
-
-            $kit           = $item_kits->get_info($item_kit_id);
-            $discount      = (string) $kit->kit_discount;
-            $discount_type = (int) $kit->kit_discount_type;
-
-            if (! $sale_lib->add_item($item_id, $item_location, $quantity, $discount, $discount_type, PRICE_MODE_KIT, (int) $kit->price_option, (int) $kit->print_option, null, null, null, null, true)) {
-                return false;
-            }
-
-            $stock_warning = null;
-
-            return $sale_lib->add_item_kit((string) $item_kit_id, $item_location, (float) $discount, (string) $discount_type, (bool) $kit->price_option, (bool) $kit->print_option, $stock_warning, $quantity);
-        }
-
-        $discount = '0';
-
-        return $sale_lib->add_item($item_id, $item_location, $quantity, $discount, 0, PRICE_MODE_STANDARD, null, null, null, null, null, null, true);
+        return (new Register_line_adder())->add($sale_lib, (int) $line['item_id'], (string) $line['quantity'], $item_location, ['include_deleted' => true]);
     }
 
     /**
