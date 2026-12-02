@@ -5,12 +5,16 @@ declare(strict_types=1);
 namespace Tests\Controllers;
 
 use App\Controllers\Sales_agent;
+use App\Libraries\Ai_client_exception;
 use App\Libraries\Ai_client_interface;
 use App\Libraries\Sales_agent_gate;
 use App\Libraries\Sales_agent_voice;
 use App\Libraries\Speech_to_text_exception;
+use App\Libraries\Speech_to_text_fake;
 use App\Libraries\Speech_to_text_interface;
 use App\Models\Sales_agent_message;
+use App\Models\Sales_agent_order;
+use App\Models\Sales_agent_order_line;
 use CodeIgniter\Config\Factories;
 use CodeIgniter\HTTP\Files\UploadedFile;
 use CodeIgniter\Test\CIUnitTestCase;
@@ -85,6 +89,11 @@ final class SalesAgentControllerTest extends CIUnitTestCase
      * @var list<string>
      */
     private array $tempFiles = [];
+
+    /**
+     * @var list<int>
+     */
+    private array $items = [];
 
     /**
      * The model double: counts the calls, keeps what it was sent, answers from a queue.
@@ -175,6 +184,12 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         $this->db->table('sales_agent_orders')->where('sales_agent_order_id >', $this->maxOrderId)->delete();
         $this->db->table('sales_agent_messages')->where('sales_agent_message_id >', $this->maxMessageId)->delete();
         $this->db->table('presales')->where('presale_id', self::PRESALE)->delete();
+
+        if ($this->items !== []) {
+            $this->db->table('item_quantities')->whereIn('item_id', $this->items)->delete();
+            $this->db->table('items')->whereIn('item_id', $this->items)->delete();
+            $this->items = [];
+        }
 
         $this->db->table('grants')->where('person_id', 1)->whereIn('permission_id', ['sales', 'sales_agent'])->delete();
 
@@ -471,6 +486,318 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         $this->assertSame(0, $this->ai->calls);
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // With the order (lane A)
+    // ---------------------------------------------------------------------------------------------
+
+    public function testATextMessageOpensTheOrderWithTheLinesTheModelProposed(): void
+    {
+        $burger            = $this->item('Hamburguesa carril E', '18000.00');
+        $this->ai->queue[] = ['operations' => [['op' => 'add', 'item_id' => $burger, 'quantity' => '2', 'heard' => 'dos hamburguesas']], 'message' => ''];
+
+        $json = $this->send('message', ['text' => '  dos hamburguesas  ']);
+
+        $this->assertTrue($json['ok'], (string) ($json['message'] ?? ''));
+        $this->assertSame('dos hamburguesas', $json['heard']);
+        $this->assertNull($json['command']);
+        $this->assertSame(1, $this->ai->calls);
+        $this->assertStringContainsString('dos hamburguesas', $this->ai->users[0]);
+
+        $state = $json['state'];
+
+        foreach (['order_id', 'status', 'dinner_table_id', 'lines', 'questions', 'total', 'total_display', 'can_apply'] as $key) {
+            $this->assertArrayHasKey($key, $state);
+        }
+        $this->assertSame('open', $state['status']);
+        $this->assertCount(1, $state['lines']);
+        $this->assertSame($burger, (int) $state['lines'][0]['item_id']);
+
+        $order = $this->db->table('sales_agent_orders')->where('sales_agent_order_id', (int) $state['order_id'])->get()->getRowArray();
+        $this->assertSame(hash('sha256', self::TOKEN), $order['session_token_hash']);
+        $this->assertSame(1, (int) $order['employee_id']);
+        $this->assertEqualsWithDelta(2.0, (float) $this->db->table('sales_agent_order_lines')->where('sales_agent_order_id', (int) $state['order_id'])->get()->getRow()->quantity, 0.0001);
+
+        $row = $this->lastMessage();
+        $this->assertSame('text', $row['channel']);
+        $this->assertSame('dos hamburguesas', $row['utterance']);
+        $this->assertSame((int) $state['order_id'], (int) $row['sales_agent_order_id']);
+        $this->assertSame('doble-de-prueba', $row['model']);
+        $this->assertSame(11, (int) $row['input_tokens']);
+        $this->assertSame(7, (int) $row['cached_tokens']);
+        $this->assertSame(5, (int) $row['output_tokens']);
+        $this->assertNotEmpty($row['model_output']);
+        $this->assertNull($row['error']);
+        $this->assertNull($row['rejected_ops']);
+    }
+
+    public function testATextOfExactlyTheLimitIsAccepted(): void
+    {
+        $json = $this->send('message', ['text' => str_repeat('á', Sales_agent::MAX_TEXT_CHARS)]);
+
+        $this->assertTrue($json['ok']);
+        $this->assertSame(1, $this->ai->calls);
+    }
+
+    public function testTheSecondMessageGoesToTheSameOrderWithItsHistory(): void
+    {
+        $burger            = $this->item('Hamburguesa carril E', '18000.00');
+        $this->ai->queue[] = ['operations' => [['op' => 'add', 'item_id' => $burger, 'quantity' => '1', 'heard' => 'una hamburguesa']], 'message' => ''];
+        $first             = $this->send('message', ['text' => 'una hamburguesa']);
+        $this->ai->queue[] = ['operations' => [], 'message' => ''];
+        $second            = $this->send('message', ['text' => 'y nada más']);
+
+        $this->assertSame($first['state']['order_id'], $second['state']['order_id']);
+        $this->assertStringContainsString('una hamburguesa', $this->ai->users[1], 'The earlier message goes as context.');
+    }
+
+    public function testWhatTheServerThrowsAwayIsLoggedAndTold(): void
+    {
+        $this->ai->queue[] = ['operations' => [['op' => 'add', 'item_id' => 999_999_999, 'quantity' => '1', 'heard' => 'pizza de marte']], 'message' => ''];
+
+        $json = $this->send('message', ['text' => 'una pizza de marte']);
+
+        $this->assertTrue($json['ok']);
+        $this->assertStringContainsString('pizza de marte', $json['message']);
+        $this->assertStringContainsString('pizza de marte', (string) $this->lastMessage()['rejected_ops']);
+    }
+
+    /**
+     * The model failing leaves the order exactly as it was, logs the exchange with the error redacted,
+     * and tells the seller only that the agent is unavailable.
+     */
+    public function testAModelFailureAnswersUnavailableAndLeavesTheOrderAlone(): void
+    {
+        $burger            = $this->item('Hamburguesa carril E', '18000.00');
+        $this->ai->queue[] = ['operations' => [['op' => 'add', 'item_id' => $burger, 'quantity' => '2', 'heard' => 'dos hamburguesas']], 'message' => ''];
+        $order_id          = (int) $this->send('message', ['text' => 'dos hamburguesas'])['state']['order_id'];
+        $before            = $this->lines($order_id);
+
+        $this->ai->queue[] = new Ai_client_exception('Tiempo agotado con la clave sk-ant-api03-SECRETOSECRETO');
+
+        $json = $this->send('message', ['text' => 'y una limonada']);
+
+        $this->assertRefused($json, 'unavailable', lang('Sales_agent.controller_unavailable'));
+        $this->assertStringNotContainsString('SECRETO', (string) json_encode($json));
+        $this->assertSame($before, $this->lines($order_id));
+        $this->assertSame('open', $this->db->table('sales_agent_orders')->where('sales_agent_order_id', $order_id)->get()->getRow()->status);
+
+        $row = $this->lastMessage();
+        $this->assertSame($order_id, (int) $row['sales_agent_order_id']);
+        $this->assertSame('y una limonada', $row['utterance']);
+        $this->assertStringContainsString('Tiempo agotado', (string) $row['error']);
+        $this->assertStringNotContainsString('SECRETO', (string) $row['error']);
+    }
+
+    public function testAModelFailureOnTheFirstMessageLeavesNoEmptyOrder(): void
+    {
+        $this->ai->queue[] = new Ai_client_exception('sin red');
+
+        $this->assertRefused($this->send('message', ['text' => 'dos hamburguesas']), 'unavailable');
+        $this->assertSame(0, $this->db->table('sales_agent_orders')->where('sales_agent_order_id >', $this->maxOrderId)->countAllResults());
+        $this->assertSame(0, (int) $this->lastMessage()['sales_agent_order_id']);
+    }
+
+    public function testARecordingIsTranscribedAndInterpreted(): void
+    {
+        $burger = $this->item('Hamburguesa carril E', '18000.00');
+        $this->trustUploads();
+        $path              = $this->upload(self::OGG_HEADER);
+        $stt               = $this->stt('dos hamburguesas carril E');
+        $this->ai->queue[] = ['operations' => [['op' => 'add', 'item_id' => $burger, 'quantity' => '2', 'heard' => 'dos hamburguesas']], 'message' => ''];
+
+        $json = $this->send('message');
+
+        $this->assertTrue($json['ok']);
+        $this->assertSame('dos hamburguesas carril E', $json['heard']);
+        $this->assertContains('Hamburguesa carril E', $stt->calls[0]['hints'], 'The menu names go as vocabulary.');
+        $this->assertFileDoesNotExist($path);
+        $this->assertSame(1, $this->ai->calls);
+
+        $row = $this->lastMessage();
+        $this->assertSame('voice', $row['channel']);
+        $this->assertSame('doble', $row['stt_provider']);
+        $this->assertSame(4, (int) $row['stt_ms']);
+    }
+
+    public function testTheSimulatedSpeechToTextWorksEndToEnd(): void
+    {
+        $this->item('Hamburguesa carril E', '18000.00');
+        $this->trustUploads();
+        $this->upload(self::OGG_HEADER);
+        Services::injectMock('sales_agent_speech_to_text', new Speech_to_text_fake());
+
+        $json = $this->send('message');
+
+        $this->assertTrue($json['ok']);
+        $this->assertStringStartsWith('dos ', $json['heard']);
+        $this->assertSame(1, $this->ai->calls);
+    }
+
+    public function testSayingApproveDoesNotCallTheModelAndReturnsTheOrder(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+        $this->speak('¡Aprobar!');
+
+        $json = $this->send('message');
+
+        $this->assertTrue($json['ok']);
+        $this->assertSame('approve', $json['command']);
+        $this->assertSame($order_id, (int) $json['state']['order_id']);
+        $this->assertSame(1, $this->ai->calls, 'Only the first message, which built the order, reached the model.');
+        $this->assertSame('open', $this->db->table('sales_agent_orders')->where('sales_agent_order_id', $order_id)->get()->getRow()->status, 'Approving is the panel\'s form, not this request.');
+    }
+
+    public function testSayingCancelCancelsWithoutTheModel(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+        $this->speak('cancelar');
+
+        $json = $this->send('message');
+
+        $this->assertTrue($json['ok']);
+        $this->assertSame('cancel', $json['command']);
+        $this->assertNull($json['state']);
+        $this->assertSame(1, $this->ai->calls);
+        $this->assertSame('cancelled', $this->db->table('sales_agent_orders')->where('sales_agent_order_id', $order_id)->get()->getRow()->status);
+    }
+
+    public function testApproveInsideASentenceGoesToTheModel(): void
+    {
+        $this->openOrderWithABurger();
+        $this->speak('aprobar y agrega un agua');
+
+        $json = $this->send('message');
+
+        $this->assertNull($json['command']);
+        $this->assertSame(2, $this->ai->calls);
+    }
+
+    public function testChoosingACandidateSendsAnEmptyQuantity(): void
+    {
+        $small             = $this->item('Papas pequeñas carril E', '6000.00');
+        $large             = $this->item('Papas grandes carril E', '9000.00');
+        $this->ai->queue[] = ['operations' => [['op' => 'ask_choice', 'heard' => 'papas', 'quantity' => '1', 'candidate_item_ids' => [$small, $large]]], 'message' => ''];
+        $state             = $this->send('message', ['text' => 'unas papas'])['state'];
+        $this->assertCount(1, $state['questions']);
+        $this->assertFalse($state['can_apply']);
+
+        $json = $this->send('answer', ['question_id' => (string) $state['questions'][0]['question_id'], 'item_id' => (string) $large, 'quantity' => '']);
+
+        $this->assertTrue($json['ok'], (string) $json['message']);
+        $this->assertSame([], $json['state']['questions']);
+        $this->assertSame($large, (int) $json['state']['lines'][0]['item_id']);
+        $this->assertSame(1, $this->ai->calls, 'Answering never calls the model.');
+    }
+
+    public function testSkippingAQuestionSendsBothEmpty(): void
+    {
+        $this->ai->queue[] = ['operations' => [['op' => 'not_found', 'heard' => 'pizza hawaiana']], 'message' => ''];
+        $state             = $this->send('message', ['text' => 'una pizza hawaiana'])['state'];
+
+        $json = $this->send('answer', ['question_id' => (string) $state['questions'][0]['question_id'], 'item_id' => '', 'quantity' => '']);
+
+        $this->assertTrue($json['ok']);
+        $this->assertSame([], $json['state']['questions']);
+    }
+
+    public function testAWeightAnswerIsReadLikeTheRegisterReadsIt(): void
+    {
+        $cheese            = $this->item('Queso carril E', '20000.00', 'kg');
+        $this->ai->queue[] = ['operations' => [['op' => 'add', 'item_id' => $cheese, 'quantity' => null, 'heard' => 'queso']], 'message' => ''];
+        $state             = $this->send('message', ['text' => 'queso'])['state'];
+        $this->assertSame('weight', $state['questions'][0]['kind']);
+
+        $bad = $this->send('answer', ['question_id' => (string) $state['questions'][0]['question_id'], 'item_id' => '', 'quantity' => 'medio']);
+        $this->assertRefused($bad, 'bad_quantity');
+        $this->assertNotNull($bad['state'], 'The order comes back so the panel can redraw it.');
+
+        $json = $this->send('answer', ['question_id' => (string) $state['questions'][0]['question_id'], 'item_id' => '', 'quantity' => '0,735']);
+
+        $this->assertTrue($json['ok']);
+        $this->assertEqualsWithDelta(0.735, (float) $this->lines((int) $state['order_id'])[0]['quantity'], 0.0001);
+    }
+
+    /**
+     * «0,735» typed by the seller is 0.735, never 735: the register's reading, not parse_decimals().
+     */
+    public function testEditingAWeightLineWithACommaIsReadAsADecimal(): void
+    {
+        $cheese            = $this->item('Queso carril E', '20000.00', 'kg');
+        $this->ai->queue[] = ['operations' => [['op' => 'add', 'item_id' => $cheese, 'quantity' => '0.5', 'heard' => 'medio de queso']], 'message' => ''];
+        $state             = $this->send('message', ['text' => 'medio de queso'])['state'];
+        $line_id           = (int) $state['lines'][0]['line_id'];
+
+        $json = $this->send('edit', ['line_id' => (string) $line_id, 'quantity' => '0,735']);
+
+        $this->assertTrue($json['ok'], (string) $json['message']);
+        $this->assertEqualsWithDelta(0.735, (float) $this->lines((int) $state['order_id'])[0]['quantity'], 0.0001);
+
+        $this->send('edit', ['line_id' => (string) $line_id, 'quantity' => '0.8']);
+        $this->assertEqualsWithDelta(0.8, (float) $this->lines((int) $state['order_id'])[0]['quantity'], 0.0001);
+    }
+
+    public function testEditingToZeroRemovesTheLine(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+        $line_id  = (int) $this->lines($order_id)[0]['sales_agent_order_line_id'];
+
+        $json = $this->send('edit', ['line_id' => (string) $line_id, 'quantity' => '0']);
+
+        $this->assertTrue($json['ok']);
+        $this->assertSame([], $this->lines($order_id));
+    }
+
+    public function testAnUnreadableQuantityIsRefusedAndNothingChanges(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+        $before   = $this->lines($order_id);
+
+        foreach (['dos', '-1', '1.2.3', '', '7702001002344'] as $quantity) {
+            $this->assertRefused($this->send('edit', ['line_id' => (string) $before[0]['sales_agent_order_line_id'], 'quantity' => $quantity]), 'bad_quantity');
+        }
+
+        $this->assertSame($before, $this->lines($order_id));
+    }
+
+    public function testCancelClosesTheOrder(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+
+        $json = $this->send('cancel');
+
+        $this->assertTrue($json['ok']);
+        $this->assertNull($json['state']);
+        $this->assertSame('cancelled', $this->db->table('sales_agent_orders')->where('sales_agent_order_id', $order_id)->get()->getRow()->status);
+        $this->assertTrue($this->send('cancel')['ok'], 'Cancelling again is harmless.');
+    }
+
+    /**
+     * An order is reached only through the token of the session that opened it: a line of somebody
+     * else's order cannot be changed, with or without an order of one's own.
+     */
+    public function testAnOrderOfAnotherSessionIsRefused(): void
+    {
+        $burger  = $this->item('Hamburguesa carril E', '18000.00');
+        $foreign = model(Sales_agent_order::class)->create_open(1, hash('sha256', 'otra-sesion'), null);
+        $line_id = model(Sales_agent_order_line::class)->add_line($foreign, $burger, '1', '18000.00', 'una');
+
+        $this->assertRefused($this->send('edit', ['line_id' => (string) $line_id, 'quantity' => '5']), 'not_found');
+
+        $this->openOrderWithABurger();
+        $this->assertRefused($this->send('edit', ['line_id' => (string) $line_id, 'quantity' => '5']), 'rejected');
+        $this->send('cancel');
+
+        $this->assertEqualsWithDelta(1.0, (float) $this->lines($foreign)[0]['quantity'], 0.0001);
+        $this->assertSame('open', $this->db->table('sales_agent_orders')->where('sales_agent_order_id', $foreign)->get()->getRow()->status);
+    }
+
+    public function testWithoutASessionTokenThereIsNoOrder(): void
+    {
+        $json = $this->send('edit', ['line_id' => '1', 'quantity' => '2'], [Sales_agent_gate::SESSION_TOKEN_KEY => null]);
+
+        $this->assertRefused($json, 'not_found');
+    }
+
     public function testRedactionCutsTheUsualKeyShapes(): void
     {
         $this->assertSame('x [redacted] y', Sales_agent::redact('x sk-ant-api03-AbC_dEf-123 y'));
@@ -622,5 +949,79 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         Services::injectMock('sales_agent_speech_to_text', $double);
 
         return $double;
+    }
+
+    /**
+     * A sellable item without stock control (no stock warnings in the way), deleted in tearDown.
+     */
+    private function item(string $name, string $price, string $unit = 'unit'): int
+    {
+        $this->db->table('items')->insert([
+            'name'                  => $name,
+            'category'              => 'Test',
+            'item_number'           => null,
+            'description'           => 'SalesAgentControllerTest',
+            'cost_price'            => '1.00',
+            'unit_price'            => $price,
+            'reorder_level'         => '0',
+            'receiving_quantity'    => '1',
+            'allow_alt_description' => 0,
+            'is_serialized'         => 0,
+            'item_type'             => ITEM,
+            'stock_type'            => HAS_NO_STOCK,
+            'deleted'               => 0,
+            'unit_of_measure'       => $unit,
+        ]);
+
+        $id            = (int) $this->db->insertID();
+        $this->items[] = $id;
+
+        return $id;
+    }
+
+    /**
+     * An open order of this session with one burger, built through the controller. Returns its id.
+     */
+    private function openOrderWithABurger(): int
+    {
+        $burger            = $this->item('Hamburguesa carril E', '18000.00');
+        $this->ai->queue[] = ['operations' => [['op' => 'add', 'item_id' => $burger, 'quantity' => '1', 'heard' => 'una hamburguesa']], 'message' => ''];
+        $json              = $this->send('message', ['text' => 'una hamburguesa']);
+        $this->assertTrue($json['ok'], (string) ($json['message'] ?? ''));
+
+        return (int) $json['state']['order_id'];
+    }
+
+    /**
+     * The next message is a recording that the simulated speech to text hears as $transcript.
+     */
+    private function speak(string $transcript): void
+    {
+        $this->setEnv('SALES_AGENT_FAKE_TRANSCRIPT', $transcript);
+        $this->trustUploads();
+        $this->upload(self::OGG_HEADER);
+        Services::injectMock('sales_agent_speech_to_text', new Speech_to_text_fake());
+    }
+
+    /**
+     * @return list<array>
+     */
+    private function lines(int $order_id): array
+    {
+        return $this->db->table('sales_agent_order_lines')->where('sales_agent_order_id', $order_id)->orderBy('sales_agent_order_line_id')->get()->getResultArray();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function lastMessage(): array
+    {
+        $row = $this->db->table('sales_agent_messages')
+            ->where('sales_agent_message_id >', $this->maxMessageId)
+            ->orderBy('sales_agent_message_id', 'DESC')
+            ->get(1)->getRowArray();
+        $this->assertNotNull($row, 'A message row was logged.');
+
+        return $row;
     }
 }

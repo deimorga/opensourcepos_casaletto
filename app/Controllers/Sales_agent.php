@@ -525,13 +525,16 @@ class Sales_agent extends Secure_Controller
             $orders = $this->orders();
             $order  = $orders->current($hash);
 
-            if ($order === null) {
+            $order_state = $order === null ? null : $orders->state(self::order_id($order), $admitted['context']);
+            $recent      = [];
+
+            // state() is null when the order stopped being open in between: then it is as if there were
+            // none, and a new one is opened below.
+            if ($order_state === null) {
                 $order_state = ['lines' => [], 'questions' => []];
-                $recent      = [];
             } else {
-                $order_id    = self::order_id($order);
-                $order_state = $orders->state($order_id, $admitted['context']);
-                $recent      = array_map(
+                $order_id = self::order_id($order);
+                $recent   = array_map(
                     static fn (array $row): array => ['channel' => (string) $row['channel'], 'utterance' => (string) $row['utterance']],
                     model(Sales_agent_message::class)->recent($order_id, self::RECENT_MESSAGES),
                 );
@@ -560,37 +563,30 @@ class Sales_agent extends Secure_Controller
             return $this->fail('unavailable');
         }
 
-        return $this->ok($state, $utterance, $this->compose_message((string) $result['message'], $all_rejected));
+        return $this->ok($state, $utterance, $this->compose_message($orders, (string) $result['message'], $all_rejected));
     }
 
     /**
-     * The model's own short message, plus «No pude interpretar …» for what the server threw away
-     * (agente-de-ventas.md 5.3), with the seller's words when the operation carried them.
+     * The model's own short message, followed by one sentence for each operation the server threw away
+     * (agente-de-ventas.md 5.3), worded by Sales_agent_orders::describe_rejected() -- the interpreter's
+     * `malformed` included: their reason starts with "malformed".
      *
      * @param list<array{op:mixed, reason:string}> $rejected
      */
-    private function compose_message(string $message, array $rejected): string
+    private function compose_message(Sales_agent_orders $orders, string $message, array $rejected): string
     {
         if ($rejected === []) {
             return $message;
         }
 
-        $heard = [];
-
-        foreach ($rejected as $entry) {
-            $op = is_array($entry) ? ($entry['op'] ?? null) : null;
-
-            if (is_array($op) && is_string($op['heard'] ?? null) && trim($op['heard']) !== '') {
-                $heard[] = trim($op['heard']);
-            }
+        try {
+            $notes = array_values(array_unique($orders->describe_rejected($rejected)));
+        } catch (Throwable $e) {
+            $this->log_failure('descartes', $e);
+            $notes = [];
         }
 
-        $heard = array_values(array_unique($heard));
-        $note  = $heard === []
-            ? lang('Sales_agent.controller_not_understood_some')
-            : lang('Sales_agent.controller_not_understood', [implode('», «', $heard)]);
-
-        return trim($message === '' ? $note : $message . ' ' . $note);
+        return trim($message . ' ' . implode(' ', $notes));
     }
 
     /**

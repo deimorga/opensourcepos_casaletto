@@ -44,20 +44,18 @@ return [
     'apply_stale_form'        => 'The screen was out of date and the order was not loaded. Approve it again.',
 
     // --- controller ---
-    'controller_disabled'            => 'The sales agent is turned off for this business.',
-    'controller_no_permission'       => 'You do not have permission to use the sales agent.',
-    'controller_limit_reached'       => 'The agent reached the message limit for today. Carry on with the register; it will be available again tomorrow.',
-    'controller_throttled'           => 'You are sending messages too often. Wait a moment and try again.',
-    'controller_unavailable'         => 'The agent is not available right now; carry on with the register.',
-    'controller_empty'               => 'Type or say the order before sending it.',
-    'controller_too_long'            => 'The message is too long. Send the order in shorter parts.',
-    'controller_bad_audio'           => 'The recording could not be read. Try again or type it.',
-    'controller_wrong_mode'          => 'The agent only builds sales: switch the register to Sale to use it.',
-    'controller_not_found'           => 'There is no open order on this register any more. Dictate or type a new one.',
-    'controller_rejected'            => 'That change could not be made. Check the order.',
-    'controller_bad_quantity'        => 'The quantity is not valid. Type it in numbers, for example 2 or 0.735.',
-    'controller_not_understood'      => 'I could not make out «{0}».',
-    'controller_not_understood_some' => 'I could not make out part of what was said.',
+    'controller_disabled'      => 'The sales agent is turned off for this business.',
+    'controller_no_permission' => 'You do not have permission to use the sales agent.',
+    'controller_limit_reached' => 'The agent reached the message limit for today. Carry on with the register; it will be available again tomorrow.',
+    'controller_throttled'     => 'You are sending messages too often. Wait a moment and try again.',
+    'controller_unavailable'   => 'The agent is not available right now; carry on with the register.',
+    'controller_empty'         => 'Type or say the order before sending it.',
+    'controller_too_long'      => 'The message is too long. Send the order in shorter parts.',
+    'controller_bad_audio'     => 'The recording could not be read. Try again or type it.',
+    'controller_wrong_mode'    => 'The agent only builds sales: switch the register to Sale to use it.',
+    'controller_not_found'     => 'There is no open order on this register any more. Dictate or type a new one.',
+    'controller_rejected'      => 'That change could not be made. Check the order.',
+    'controller_bad_quantity'  => 'The quantity is not valid. Type it in numbers, for example 2 or 0.735.',
 
     // --- panel ---
     // {0} is replaced by the panel in the browser; these texts are read without arguments.
