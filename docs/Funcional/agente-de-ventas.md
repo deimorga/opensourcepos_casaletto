@@ -1,0 +1,226 @@
+# Alcance funcional — Agente de ventas: vender hablando o escribiendo
+
+> **Estado (2026-12-01):** **diseño propuesto, sin construir.** Recoge lo que el dueño definió el
+> 2026-11-07 y el 2026-12-01. Lo que está marcado «propuesto» lo propone este documento y espera su
+> visto bueno; lo marcado «decidido» ya lo dijo él. Nada de esto existe todavía en ningún negocio.
+>
+> Documento hermano: `docs/Tecnico/agente-de-ventas.md`. El punto de partida fue
+> `docs/Contexto Agente IA ejecutor para OSPOS (handoff a Claude Code).md`.
+
+---
+
+## 1. La idea, en una frase
+
+El vendedor, parado en la pantalla de Ventas, **dice o escribe lo que va a vender** —«dos
+hamburguesas clásicas y una limonada de coco»— y el sistema arma el pedido, se lo muestra y, **solo
+cuando él lo aprueba**, lo carga en la cuenta. Vender tocando la pantalla sigue igual que hoy: el
+agente es un camino más, no un reemplazo.
+
+No es un asistente que explica cómo usar el sistema. No responde «¿cómo hago una devolución?». Hace
+la operación.
+
+## 2. Qué pasa hoy
+
+Para vender, el cajero busca cada producto en el buscador, lo elige, y corrige la cantidad en la
+línea. Con el local lleno, un pedido de seis productos son seis búsquedas y varias correcciones de
+cantidad, con las manos ocupadas y la fila esperando.
+
+## 3. Cómo funciona
+
+### 3.1 Dónde está
+
+En la pantalla de Ventas, encima del buscador de productos, aparece un panel «Agente» con una caja
+para escribir y un botón de micrófono. Usa el mismo estilo del resto de la pantalla. Solo lo ve
+quien tiene el permiso (§3.9) y solo en los negocios que lo tienen encendido.
+
+*(Propuesto: un panel dentro de la pantalla en vez de una ventana flotante. El pedido propuesto es
+una tabla y necesita el ancho; y este sistema mantiene una sola línea visual.)*
+
+### 3.2 Hablar
+
+El vendedor **mantiene presionado** el botón del micrófono (o una tecla), dice el pedido y suelta.
+Mientras lo mantiene, un indicador muestra que el micrófono está oyendo. Al soltar, el sistema
+escribe en pantalla **lo que entendió**, para que el vendedor lo vea antes de cualquier otra cosa.
+
+*(Propuesto: «mantener presionado para hablar», y no un micrófono siempre abierto. En un restaurante
+hay ruido y clientes hablando; el micrófono solo debe oír cuando el vendedor quiere, y la voz de los
+clientes no tiene por qué salir del local.)*
+
+El micrófono es uno **genérico de PC, por USB**. Esos micrófonos no necesitan instalar nada: el
+computador los reconoce solos. La primera vez, el navegador pregunta si la página puede usar el
+micrófono; se acepta una vez y queda guardado.
+
+### 3.3 Escribir
+
+Lo mismo, tecleando en la caja y oprimiendo Enter. Sirve cuando hay demasiado ruido, cuando el
+micrófono falla, o por gusto. Voz y texto llegan al mismo sitio y se pueden mezclar en un mismo
+pedido.
+
+### 3.4 Cómo identifica los productos
+
+El agente conoce la carta del negocio: nombres, categorías, precios y códigos. Con eso busca cada
+cosa que el vendedor dijo:
+
+| Lo que encuentra | Lo que hace |
+|---|---|
+| **Un solo producto** que corresponde | Lo pone en el pedido propuesto. |
+| **Varios** que podrían ser («hamburguesa» y hay clásica, doble y de pollo) | **No escoge.** Muestra las opciones y el vendedor elige con un clic o diciendo cuál. |
+| **Ninguno** | Lo dice («no encontré "pizza hawaiana"») y sigue con el resto del pedido. |
+| Una referencia que no se puede saber («dos de lo de siempre») | Pregunta. Nunca supone. |
+
+Entiende la forma en que se habla en el mostrador: «una coca» por «Coca-Cola 400 ml» si es la única
+que hay, cantidades dichas en palabras, «media libra», «un par». Y tolera lo que el reconocimiento
+de voz oye mal: si escuchó «jamburguesa clásica» y en la carta hay «Hamburguesa clásica», la
+propone. Como todo pasa por la aprobación del vendedor, una interpretación equivocada se ve antes de
+que llegue a la cuenta.
+
+Si no se dice cantidad, es **una**. Si el producto se vende por peso y no se dijo cuánto, pregunta
+el peso.
+
+### 3.5 El pedido propuesto: el punto de control
+
+Con lo que entendió, el agente muestra el **pedido propuesto** y **se detiene**:
+
+```
+ Pedido propuesto — cuenta: Mesa 4
+ ┌────────────────────────────┬──────┬──────────┬───────────┐
+ │ Producto                   │ Cant │ Precio   │ Subtotal  │
+ ├────────────────────────────┼──────┼──────────┼───────────┤
+ │ Hamburguesa clásica        │  2   │  24.000  │   48.000  │
+ │ Limonada de coco           │  1   │   9.500  │    9.500  │
+ │   ⚠ quedan 0 en inventario │      │          │           │
+ └────────────────────────────┴──────┴──────────┴───────────┘
+ ¿Cuál «papas»?   [Papas a la francesa]  [Papas en casco]  [Omitir]
+
+ Total del pedido: 57.500          [ Aprobar ]  [ Cancelar ]
+```
+
+En ese momento **no se ha vendido ni cargado nada**. El vendedor puede:
+
+- **Aprobar.** El pedido entra a la cuenta (§3.6).
+- **Modificar.** Diciendo o escribiendo («que sean tres hamburguesas», «quita la limonada», «agrega
+  un agua»), o directamente en la tabla: cambiar la cantidad o quitar una línea. El agente ajusta y
+  vuelve a mostrar el pedido.
+- **Cancelar.** No pasa nada. La cuenta queda como estaba.
+
+Mientras haya una pregunta sin responder («¿cuál papas?»), el botón Aprobar está apagado: se
+responde o se omite ese producto.
+
+**La regla que no se negocia: solo el vendedor aprueba.** El agente arma, pregunta y corrige, pero
+no tiene forma de aprobar por su cuenta. Es como una transacción lista en memoria: el «guardar» lo
+da una persona.
+
+*(Propuesto: aprobar con el botón, con Enter, o diciendo únicamente la palabra «aprobar» —o
+«confirmar»— con el micrófono presionado. Una frase más larga que contenga esa palabra no aprueba:
+se toma como una instrucción más. Igual con «cancelar».)*
+
+### 3.6 Qué hace «Aprobar»
+
+**En el piloto (decidido):** los productos del pedido entran a la **cuenta que está abierta en
+pantalla** —la mesa, o la venta de mostrador—, exactamente como si el cajero los hubiera buscado
+uno por uno: mismos precios, mismo descuento del cliente si hay uno, mismos combos con sus
+ingredientes, mismo autoguardado de la mesa. Después **el cajero cobra como siempre.**
+
+**La meta (decidido):** que el agente llegue hasta el cobro. El vendedor diría «paga en efectivo con
+cincuenta mil», el agente mostraría un segundo punto de control —total, medio de pago, cambio— y
+con esa segunda aprobación cerraría la venta e imprimiría el recibo. Queda **fuera del piloto** y
+diseñado como una ampliación de lo mismo, no como algo aparte (§5).
+
+### 3.7 El inventario solo avisa
+
+Si un producto del pedido no tiene existencias, el agente lo **avisa** en la línea y lo deja
+agregar. Es lo que hace la caja hoy: avisa y no bloquea (decidido).
+
+### 3.8 Cuando el pedido no corresponde a la cuenta
+
+El pedido propuesto pertenece a la cuenta que estaba abierta cuando se empezó. Si el vendedor cambia
+de mesa antes de aprobar, el pedido no se va detrás de él ni cae en la otra mesa: el panel avisa
+«tienes un pedido sin aprobar para Mesa 4» y deja volver a esa mesa o cancelarlo.
+
+Si entre proponer y aprobar alguien cambió un precio en la carta, el agente no carga el pedido con
+el precio viejo ni con uno que el vendedor no vio: lo vuelve a mostrar con el precio nuevo y pide
+aprobar otra vez.
+
+Un pedido propuesto que nadie toca en 30 minutos se descarta solo.
+
+### 3.9 Quién lo puede usar
+
+- El **negocio** lo enciende con un interruptor en su Configuración. Apagado, la pantalla de Ventas
+  es idéntica a la de hoy.
+- El **empleado** necesita un permiso nuevo, «Agente de ventas», que se da desde Empleados, además
+  del permiso de Ventas que ya tiene. Sin él no ve el panel.
+- El agente actúa **como ese empleado**: no puede hacer nada que él no pueda. En el piloto no cambia
+  precios ni da descuentos, tenga o no el empleado esos permisos.
+
+### 3.10 Lo que queda registrado
+
+De cada pedido armado con el agente queda guardado: quién lo hizo, cuándo, en qué cuenta, qué dijo o
+escribió (el texto; **el audio no se guarda**), qué propuso el agente, qué se aprobó, quién lo
+aprobó y cómo (botón o voz), y a qué venta terminó perteneciendo. También los pedidos cancelados.
+Con eso se puede responder «¿esta línea la digitó el cajero o la puso el agente, y quién la
+aprobó?».
+
+### 3.11 Si el agente falla
+
+Si no hay internet, el servicio no responde o tarda demasiado, el panel dice «el agente no está
+disponible; sigue por la caja» y **nada más cambia**: el buscador, el carrito y el cobro funcionan
+como siempre. El agente nunca deja una venta a medias: o el pedido completo entra a la cuenta, o no
+entra nada.
+
+## 4. Lo que el piloto NO hace
+
+- **No cobra ni cierra la venta** (es la meta, §3.6).
+- **No toca lo que ya está en la cuenta.** Agrega. Para quitar o cambiar una línea que ya entró, el
+  cajero usa la caja. «Modificar» se refiere al pedido propuesto, antes de aprobarlo.
+- **No cambia precios, no da descuentos, no elige cliente.**
+- **No hace devoluciones, cotizaciones, facturas ni entregas de preventa.** En esos modos el panel
+  se muestra apagado.
+- **No lee la báscula.** Un producto por peso se dicta con su peso.
+- **No responde preguntas sobre el sistema ni sobre el negocio.**
+- **No habla.** Muestra en pantalla; no hay voz de respuesta.
+
+## 5. Decisiones
+
+| # | Decisión | Estado |
+|---|---|---|
+| D1 | El agente ejecuta; no es un asistente de ayuda. | Decidido 2026-11-07 |
+| D2 | Punto de control obligatorio: nada entra a la cuenta sin aprobación explícita del vendedor. | Decidido 2026-11-07 |
+| D3 | El piloto sale con **texto y voz a la vez**. La voz no es una segunda fase. | Decidido 2026-12-01 |
+| D4 | Micrófono genérico de PC por USB, sin instalar controladores. | Decidido 2026-12-01 |
+| D5 | Un producto encontrado se propone; varios, elige el vendedor; el agente conoce la carta. | Decidido 2026-12-01 |
+| D6 | En el piloto, aprobar carga la cuenta y el cajero cobra. La meta es que el agente llegue al cobro. | Decidido 2026-12-01 |
+| D7 | El inventario solo avisa, como la caja hoy. | Decidido 2026-12-01 |
+| D8 | El piloto es en Casaletto. | Decidido 2026-12-01 |
+| D9 | El agente actúa con los permisos del empleado y deja rastro de quién aprobó. | Decidido 2026-11-07 |
+| D10 | La caja manual siempre funciona, con o sin agente. | Decidido 2026-11-07 |
+| D11 | Mantener presionado para hablar; el micrófono no queda abierto. | Propuesto |
+| D12 | Se puede aprobar por voz, solo con la palabra exacta. | Propuesto |
+| D13 | Panel dentro de la pantalla de Ventas, no ventana flotante. | Propuesto |
+| D14 | El audio no se guarda; el texto de lo dicho, sí. | Propuesto |
+
+## 6. Lo que el dueño tiene que decidir
+
+1. **Quién paga y quién enciende.** Cada pedido dictado le cuesta a Micronuba (el servicio de
+   inteligencia artificial y el de voz a texto cobran por uso; órdenes de magnitud en el documento
+   técnico §11). ¿El interruptor lo maneja cada negocio, o solo Micronuba desde la plataforma? Se
+   propone un tope diario de uso por negocio en cualquier caso.
+2. **Con qué proveedor de voz a texto.** Hay varios buenos y baratos; cuál entiende mejor los
+   nombres de la carta de Casaletto, con el ruido del local, **solo se sabe probando**. Antes de
+   construir se propone una prueba corta con frases grabadas en el local (§7, Entrega 0).
+3. **Aprobar por voz (D12).** Es cómodo; el riesgo es una aprobación que el vendedor no quiso dar.
+   En el piloto lo aprobado solo entra a la cuenta y todavía se cobra a mano, así que el daño
+   posible es pequeño. Cuando el agente cobre, conviene volver a pensarlo.
+4. **Avisar al personal.** La voz de un empleado es un dato personal. El audio no se guarda, pero sí
+   sale del local hacia el proveedor para convertirse en texto. Conviene que los empleados lo sepan.
+
+## 7. Alcance, en entregas
+
+| Entrega | Qué trae | Qué ve el negocio |
+|---|---|---|
+| **0. Prueba de voz y de velocidad** | Grabar unas 40 frases reales en Casaletto con el micrófono que se va a usar; medir qué proveedor las entiende mejor y cuánto tarda el agente con la carta real. | Nada. Sale un informe con la recomendación. |
+| **1. El agente por texto** | Panel, pedido propuesto, aprobar / modificar / cancelar, carga a la cuenta, registro. | Nada todavía: se prueba en staging. |
+| **2. La voz** | Micrófono, mantener para hablar, voz a texto. | **El piloto empieza aquí**, con texto y voz juntos (D3), en Casaletto. |
+| **3. El cobro** (la meta, D6) | El agente recibe el pago, muestra el segundo punto de control y cierra la venta. | Se define con lo que enseñe el piloto. |
+
+El piloto se mide con tres números: cuántos pedidos dictados se aprueban sin corregir, cuánto tarda
+el agente en responder, y cuántas veces el cajero abandona el agente y termina por la caja.

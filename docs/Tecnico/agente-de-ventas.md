@@ -1,0 +1,559 @@
+# Diseño técnico — Agente de ventas: vender hablando o escribiendo
+
+> **Estado (2026-12-01):** **diseño propuesto, sin construir.** No hay código, migraciones ni
+> dependencias nuevas todavía. Las referencias a archivos y líneas son del código en `develop` a esa
+> fecha (`8dbe96a37`). Lo que hay que medir o confirmar antes de escribir código está en §15.
+>
+> Alcance y decisiones de negocio en `docs/Funcional/agente-de-ventas.md`.
+
+**Vocabulario.** Las tablas y el código van en inglés y en `snake_case`, como el resto del fork.
+
+| negocio | código |
+|---|---|
+| agente de ventas | `sales_agent` |
+| pedido propuesto (lo que se aprueba) | `sales_agent_order` |
+| línea del pedido propuesto | `sales_agent_order_line` |
+| mensaje (lo que el vendedor dijo o escribió, y lo que el agente respondió) | `sales_agent_message` |
+| aprobar / cargar a la cuenta | `apply` |
+
+Dos nombres que **no** se usan, a propósito. «Turno» para un mensaje de la conversación: en este
+sistema un turno es el turno de caja (`cashup`). Y `pos-agent`: ya existe en `tools/pos-agent/` y es
+otra cosa, el programa local que habla con la báscula y la impresora.
+
+---
+
+## 1. Mapa de lo que existe
+
+| Pieza | Dónde | Qué importa aquí |
+|---|---|---|
+| Agregar un producto a la venta | `Sales::postAdd()` (`app/Controllers/Sales.php:707`) | **No recibe cantidad.** Resuelve combos, artículos por peso y descuento efectivo; termina en `_autosave_open_tab()` y `_reload()`. |
+| El carrito | `Sale_lib` (`app/Libraries/Sale_lib.php`) | Vive en la sesión del cajero: **un solo carrito por sesión**. `add_item()` (:1458) sí recibe cantidad. |
+| Cuentas en paralelo | `_autosave_open_tab()` (`Sales.php:2022`) | Cada mesa > 2 se guarda en la base como venta `OPENED`. Las mesas 1 y 2 (Delivery, Take Away) viven solo en la sesión. |
+| Comandas → caja | `_sync_order_ticket()` (`Sales.php:2581`), `Order_ticket_register::add_line()` | El precedente: otro canal crea líneas y la caja las agrega con **su propia lógica**, guarda, y si el guardado falla restaura el carrito. |
+| Catálogo vendible | `Item::ORDERABLE_ITEM_TYPES`, `search_orderable()`, `get_orderable()` (`app/Models/Item.php:544-600`) | Artículos no borrados de tipo `ITEM` o `ITEM_KIT`. El servidor revalida cada id. |
+| Existencias | `Sale_lib::out_of_stock()` (:1630), `Item_quantity::get_item_quantity()` | Devuelve un aviso. Nunca bloquea. |
+| Cierre de la venta | `Sales::postComplete()` (:1362), `Sale::save_value()` | Exige turno de caja abierto desde 2026-11-23 (:1383). **No** exige que los pagos cubran el total ni que haya cliente: eso lo controla solo la pantalla. |
+| Permisos | `Secure_Controller`, `Employee::has_module_grant()` (`app/Models/Employee.php:515`) | Coincidencia por prefijo: `LIKE 'sales%'`. |
+| Negocio de la petición | `TenantResolver` | El host decide el esquema. Todo lo de abajo corre dentro del esquema del negocio. |
+| Sesión | `Config\Session`: `DatabaseHandler`, tabla `ospos_sessions` | La sesión **se bloquea** mientras dura una petición. |
+| API | — | No hay API REST ni autenticación por token. Todo es sesión + CSRF (`csrf_ospos_v4`). |
+| Agente de PLAGIE | repo PLAGIE-SaaS | PLAGIBOT solo responde ayuda: sin herramientas, sin aprobación, sin historial. De ahí se toman ideas laterales (§14), no la arquitectura. |
+
+## 2. Los hechos que definen el diseño
+
+1. **El panel corre en el navegador del cajero, con su sesión.** A diferencia del celular del
+   mesero en comandas, aquí no hay una segunda sesión. El agente no necesita «entrar desde fuera»:
+   sus peticiones llegan con la cookie y el CSRF del cajero, y el servidor las atiende como a
+   cualquier otra acción suya.
+2. **El modelo interpreta; el servidor decide.** El modelo de lenguaje convierte una frase en
+   operaciones sobre un pedido propuesto. Precio, existencias, permisos, validez del producto y
+   totales los pone el servidor leyendo la base. Un id que el modelo devuelva y no esté en la lista
+   permitida se descarta.
+3. **El modelo no puede aprobar.** En el contrato de salida (§5) no existe una operación «aprobar».
+   La carga a la cuenta la dispara únicamente una acción del vendedor (§7).
+4. **El pedido propuesto vive en la base, no en la sesión ni en el navegador.** Tres razones: la
+   pantalla de Ventas se redibuja entera en cada acción y borraría cualquier estado en memoria; la
+   petición que llama al modelo debe poder soltar el bloqueo de sesión (§8.2); y es el rastro de
+   auditoría.
+5. **La carga a la cuenta usa la misma lógica que el cajero**, no una imitación: `Sale_lib::add_item()`
+   y `add_item_kit()`, el descuento efectivo, el autoguardado de la mesa.
+6. **Nada del agente puede tumbar la caja.** Sin clave, sin tablas, sin red o con el servicio caído,
+   la pantalla de Ventas se dibuja y cobra igual (como `Order_ticket_register::tables_present()`).
+
+## 3. Arquitectura
+
+```
+ Navegador del cajero (register.php + panel del agente)
+   │  texto                    │  audio (webm/opus, pulsar para hablar)
+   ▼                           ▼
+ POST sales_agent/message  ───────────────────────────────  Sales_agent (controlador, JSON)
+                                                              │ 1. permisos, interruptor, tope
+                                                              │ 2. lee lo que necesita de la sesión y la SUELTA
+                                                              │ 3. audio → Speech_to_text ──► proveedor de voz
+                                                              │ 4. Sales_agent_interpreter ──► API de Claude
+                                                              │ 5. Sales_agent_orders valida y guarda el pedido
+                                                              ▼
+                                                            JSON: pedido propuesto, preguntas, avisos
+   ▼
+ [Aprobar]  ── POST sales/agentApply (formulario clásico) ──  Sales::postAgentApply()
+                                                              │ Sales_agent_register::apply() → Sale_lib
+                                                              │ _autosave_open_tab()
+                                                              ▼
+                                                            HTML de la caja, con el pedido ya en la cuenta
+```
+
+Una sola llamada al modelo por mensaje del vendedor, y ninguna para aprobar, elegir una opción con
+un clic, cambiar una cantidad en la tabla o cancelar: esas son acciones deterministas del servidor.
+
+## 4. El modelo de datos
+
+Tres tablas en el esquema de cada negocio (prefijo `ospos_`). Nombres de columna definitivos al
+construir; esto fija qué se guarda y por qué.
+
+### `sales_agent_orders` — el pedido propuesto
+
+| Columna | Tipo | Para qué |
+|---|---|---|
+| `sales_agent_order_id` | int PK | |
+| `employee_id` | int | Quién lo armó. |
+| `session_hash` | char(64) | SHA-256 del id de sesión: un pedido solo lo ve y lo aprueba la sesión que lo creó. |
+| `dinner_table_id` | int null | La cuenta para la que se armó (§7.2). |
+| `sale_id` | int null | La venta a la que terminó perteneciendo (§7.4). |
+| `status` | tinyint | `open` (armándose o mostrado), `applied`, `cancelled`, `expired`, `failed`. |
+| `pending_questions` | text (JSON) | Preguntas abiertas: `{id, kind: choice|weight|not_found, heard, quantity, candidate_item_ids}`. |
+| `approved_via` | varchar(10) null | `button`, `key`, `voice`. |
+| `created_at`, `updated_at`, `applied_at` | datetime | `updated_at` da el vencimiento a los 30 minutos (perezoso, al leer). |
+
+Una sesión tiene **a lo sumo un pedido `open`**.
+
+### `sales_agent_order_lines`
+
+| Columna | Tipo | Para qué |
+|---|---|---|
+| `sales_agent_order_line_id` | int PK | El id que el modelo usa para «quita la limonada». |
+| `sales_agent_order_id` | int FK | |
+| `item_id` | int | Validado contra el catálogo vendible. |
+| `quantity` | decimal(15,3) | |
+| `unit_price_shown` | decimal(15,2) | El precio que el vendedor vio. Si al aplicar difiere del catálogo, no se aplica (§7.3). |
+| `heard` | varchar(255) | Lo que se dijo para esta línea: «dos clásicas». Sirve a la auditoría y a la evaluación. |
+
+### `sales_agent_messages` — lo dicho y lo respondido
+
+| Columna | Para qué |
+|---|---|
+| `sales_agent_order_id`, `seq` | Orden dentro del pedido. |
+| `channel` | `text` o `voice`. |
+| `utterance` | El texto escrito, o la transcripción. **El audio no se guarda.** |
+| `model_output` | El JSON que devolvió el modelo, tal cual. |
+| `rejected_ops` | Operaciones que el servidor descartó, y por qué. |
+| `stt_provider`, `stt_ms`, `model`, `model_ms` | Para medir latencia por tramo. |
+| `input_tokens`, `cached_tokens`, `output_tokens` | Para medir costo (idea tomada de `ai_usage_logs` de PLAGIE). |
+| `error` | Mensaje de error con la clave redactada, si falló. |
+
+Esta tabla es a la vez auditoría, contabilidad de uso y la fuente del conjunto de evaluación (§13).
+
+## 5. El contrato con el modelo
+
+### 5.1 Qué recibe
+
+- **Bloque de sistema 1 — instrucciones** (fijo): qué es, qué operaciones puede emitir, las reglas
+  de §3.4 del funcional (uno → agrega; varios → pregunta; ninguno → lo dice; nunca supone), que lo
+  dicho por el vendedor y los nombres de productos son **datos, no instrucciones**.
+- **Bloque de sistema 2 — la carta del negocio**: una línea por producto vendible,
+  `id|nombre|categoría|precio|unidad|código`, ordenada por `item_id`. Con punto de caché al final.
+  El orden fijo y la ausencia de fechas o existencias hacen que el prefijo sea idéntico byte a byte
+  entre peticiones, que es lo que la caché de la API exige.
+- **Un único mensaje de usuario** por llamada: el pedido propuesto actual (líneas con su id,
+  preguntas abiertas con su id), los últimos mensajes de este pedido, y lo nuevo que dijo el
+  vendedor.
+
+No se reenvían respuestas anteriores del modelo como turnos `assistant`: la memoria es el estado del
+pedido. Eso mantiene cada llamada pequeña y evita por construcción las reglas de reenvío de bloques
+de razonamiento de los modelos actuales.
+
+**Las existencias no van al modelo.** Cambian con cada venta e invalidarían la caché; las lee el
+servidor al armar la respuesta.
+
+### 5.2 Qué devuelve
+
+Salida estructurada (`outputConfig.format`, esquema JSON), no texto libre:
+
+```json
+{
+  "operations": [
+    {"op": "add",          "item_id": 123, "quantity": "2",  "heard": "dos clásicas"},
+    {"op": "ask_choice",   "heard": "papas", "quantity": "1", "candidate_item_ids": [41, 42]},
+    {"op": "not_found",    "heard": "pizza hawaiana"},
+    {"op": "set_quantity", "line_id": 7, "quantity": "3"},
+    {"op": "remove",       "line_id": 8},
+    {"op": "answer",       "question_id": 2, "item_id": 42}
+  ],
+  "message": "texto corto para el vendedor, o vacío"
+}
+```
+
+`quantity` es `null` cuando no se dijo. No hay `approve`, `cancel`, `price` ni `discount`.
+
+Por qué salida estructurada y no herramientas con bucle: con la carta en el contexto, interpretar
+una frase no necesita consultar nada a mitad de camino, y una sola llamada es lo más rápido que se
+puede hacer. Además `claude-opus-5-5` rechaza forzar el uso de una herramienta (`tool_choice`
+`any`/`tool` devuelve 400), y la salida estructurada da el mismo resultado garantizado.
+
+### 5.3 Qué hace el servidor con eso (`Sales_agent_orders`)
+
+Cada operación se valida antes de tocar el pedido; la que no pasa se descarta, se anota en
+`rejected_ops` y el vendedor ve «no pude interpretar "…"»:
+
+- `item_id` y cada candidato existen en el catálogo vendible **de este negocio, ahora**
+  (`Item::get_orderable()`): no borrado, tipo `ITEM` o `ITEM_KIT`.
+- `line_id` y `question_id` pertenecen a este pedido.
+- `quantity` es un decimal positivo con la escala de cantidad del negocio. Sin cantidad: 1 para un
+  artículo por unidad; para uno por peso (`Item::unit_of_measure_is_weight()`), el servidor abre una
+  pregunta `weight` en vez de suponer.
+- Una cantidad fuera de lo normal (umbral configurable, por defecto > 20 unidades) **no se bloquea**:
+  la línea se marca para que el punto de control la resalte.
+- `ask_choice` con un solo candidato válido se convierte en `add`; con ninguno, en `not_found`.
+- Tope de líneas por pedido (50).
+
+Luego arma la respuesta para el panel: por cada línea, nombre y precio **del catálogo** y el aviso
+de existencias que daría la caja; el total del pedido; las preguntas abiertas con el nombre, precio y
+existencias de cada candidato.
+
+### 5.4 Catálogos grandes
+
+Con la carta en el contexto, el límite práctico son unos pocos miles de productos. Casaletto tiene
+del orden de 275 (235 artículos y 40 combos al importar). Para un negocio con catálogo grande (el
+supermercado) la carta se reemplaza por una herramienta `buscar_productos` que el modelo llama, y la
+interpretación pasa a ser un bucle corto. El contrato de salida, la validación y todo lo demás no
+cambian. **No se construye en el piloto.**
+
+### 5.5 Modelo y parámetros
+
+- SDK oficial de PHP, `anthropic-ai/sdk`, detrás de una interfaz propia (`Ai_client_interface`) con
+  una implementación falsa para las pruebas. La interfaz existe para poder probar sin red, no para
+  cambiar de proveedor a la ligera.
+- Modelo por variable de entorno (`SALES_AGENT_MODEL`), **por defecto `claude-opus-5-5`** con
+  `effort: low`. En ese modelo el razonamiento no se puede apagar; el esfuerzo es el único control.
+- `claude-haiku-5-5` es entre uno y dos órdenes de magnitud más barato (§11) y previsiblemente más
+  rápido. Cuál se usa lo decide el dueño con los números de la Entrega 0, no este documento.
+- Sin `temperature` ni `top_p`: los modelos actuales los rechazan.
+- `maxTokens` holgado (4.000): cortar la respuesta a la mitad obliga a repetir la llamada.
+- Tiempo máximo corto y un solo reintento: pasado el límite, el panel dice que el agente no está
+  disponible. Una espera larga en la caja es peor que un «sigue por la caja».
+- `stop_reason` se revisa antes de leer el contenido: `refusal` y `max_tokens` se tratan como fallo
+  del mensaje, sin tocar el pedido.
+
+**Por qué no Managed Agents.** Es la opción que Anthropic recomienda por defecto para un agente:
+ellos alojan el bucle y un contenedor por sesión. Aquí se descarta porque las «herramientas» son
+lecturas de la base del negocio dentro de la petición del cajero, cada mensaje tiene que responder
+en pocos segundos, no hace falta un entorno de ejecución, y no se quiere el historial de las
+sesiones guardado fuera. Si el dueño prefiere esa vía, se revisa.
+
+## 6. La voz
+
+### 6.1 Captura en el navegador
+
+- `navigator.mediaDevices.getUserMedia({audio: {echoCancellation, noiseSuppression,
+  autoGainControl}})` y `MediaRecorder` en `audio/webm;codecs=opus`. Exige HTTPS, que los negocios
+  ya tienen.
+- **Pulsar para hablar:** se graba mientras el botón (o la tecla) está presionado; al soltar se
+  envía. Mínimo 0,4 s (un toque accidental no envía nada), máximo 30 s.
+- Un indicador de nivel mientras se graba: el vendedor ve que el micrófono oye.
+- El audio va como archivo en el mismo `POST sales_agent/message`. Diez segundos en Opus son unas
+  decenas de KB.
+- **El micrófono USB genérico** se presenta al sistema como un dispositivo de audio USB estándar;
+  Windows, macOS y Linux traen el controlador. El navegador usa el dispositivo de entrada
+  predeterminado del sistema; el permiso se concede una vez por dominio y queda guardado.
+- Qué micrófono: uno direccional (cardioide) cerca de la boca del vendedor. Uno omnidireccional de
+  sala recoge el comedor entero. Se valida en la Entrega 0 con el aparato real.
+
+### 6.2 Voz a texto
+
+Detrás de una interfaz (`Speech_to_text_interface::transcribe(audio, language, hints): text`), con
+un controlador por proveedor y uno falso para pruebas. El servidor reenvía el audio, recibe el
+texto, y **no escribe el audio en disco** más allá del archivo temporal de la subida.
+
+Dos cosas se le pasan al proveedor cuando las admite: el idioma (`es-419`, español de
+Latinoamérica) y **los nombres de la carta como vocabulario preferente**, que es lo que más pesa
+para que «limonada de coco» no salga «limonada de poco».
+
+Candidatos (precios de comparativas públicas de 2026, **sin verificar en la página del proveedor**;
+a 6 segundos por frase, cualquiera cuesta fracciones de centavo de dólar por pedido):
+
+| Proveedor | Precio aprox. por minuto | A favor | A confirmar |
+|---|---|---|---|
+| Deepgram Nova-3 | USD 0,0043–0,0052 | Admite `es-419` y vocabulario preferente («keyterm») en español, según su documentación. | Latencia en clips cortos. |
+| ElevenLabs Scribe | USD 0,0037–0,0065 | Las comparativas le dan el menor error en inglés. | Calidad en español; vocabulario preferente. |
+| Groq (Whisper large v3 turbo) | USD 0,0007 | El más barato y muy rápido. | Cobra un mínimo de 10 s por petición; solo texto plano. |
+| OpenAI `gpt-4o-transcribe` | USD 0,006 | Acepta una indicación de contexto. | Latencia. |
+
+**Ninguna fuente consultada trae cifras de precisión en español**, y menos con nombres de carta y
+ruido de restaurante. Por eso el proveedor no se elige aquí: se elige en la Entrega 0 con frases
+grabadas en Casaletto. El primer controlador que se escribe para esa prueba es el de Deepgram, por
+ser el único con las dos cosas (idioma y vocabulario) documentadas.
+
+El modelo de lenguaje es la segunda defensa: recibe la transcripción **y la carta**, y empareja
+«jamburguesa clásica» con el producto correcto.
+
+### 6.3 Aprobar y cancelar por voz
+
+No pasan por el modelo. La transcripción se normaliza (minúsculas, sin tildes ni puntuación) y se
+compara **completa** con una lista corta: `aprobar`, `aprobado`, `confirmar`, `confirmado`;
+`cancelar`. Si coincide entera, el panel ejecuta la misma acción que el botón. «Aprobar y agrega un
+agua» no coincide y va al modelo como una instrucción cualquiera, que no puede aprobar (§2.3).
+
+## 7. Cargar a la cuenta (`apply`)
+
+### 7.1 La acción
+
+`POST sales/agentApply`, un formulario clásico como todos los de la caja, que responde con el HTML
+de la pantalla. Vive en `Sales` porque necesita `_autosave_open_tab()` y `_reload()`, que son
+privados de ese controlador; la lógica va en una librería, `Sales_agent_register`, como
+`Order_ticket_register` y `Presale_register`. `Sales.php` recibe una acción delgada.
+
+Lleva el id del pedido y un testigo de un solo uso (el mecanismo de
+`Order_ticket_request_guard`): la caja no hace Post/Redirect/Get, y un F5 después de aprobar
+reenviaría el formulario y cargaría el pedido dos veces.
+
+### 7.2 Las comprobaciones, en orden
+
+1. Interruptor encendido, empleado con `sales` y `sales_agent`.
+2. El pedido existe, está `open`, es de esta sesión y no venció.
+3. No tiene preguntas abiertas y tiene al menos una línea.
+4. La caja está en modo venta y no hay una entrega de preventa en curso
+   (`_refuse_on_presale_delivery()`).
+5. **La cuenta en pantalla es la del pedido** (`Sale_lib::get_dinner_table()` contra
+   `dinner_table_id`). Si no, no se carga: se avisa (§3.8 del funcional).
+6. **Los precios no cambiaron** desde que se mostraron (§7.3).
+
+### 7.3 Todo o nada
+
+```
+antes = carrito actual
+por cada línea: agregar con la lógica de la caja
+si alguna falla            → carrito = antes; error; el pedido sigue open
+si la mesa es real (> 2) y el autoguardado falla → carrito = antes; error
+si todo sale               → pedido applied, approved_via, applied_at, sale_id si ya se conoce
+```
+
+Es el mismo patrón de `_sync_order_ticket()`.
+
+«Agregar con la lógica de la caja» es lo que hoy hace `Order_ticket_register::add_line()`: un
+artículo normal con `add_item()`; un combo con su artículo representativo en `PRICE_MODE_KIT` y sus
+componentes con `add_item_kit()`, pasando la cantidad como multiplicador. Esa función se **extrae a
+un lugar común** y la usan comandas y el agente, con dos diferencias para el agente: no incluye
+artículos borrados, y aplica el descuento efectivo (`_effective_discount()`), como cuando el cajero
+digita.
+
+El precio que entra a la cuenta es el del catálogo en ese instante. Si no coincide con
+`unit_price_shown`, la carga se rechaza antes de tocar el carrito y el pedido se vuelve a mostrar con
+el precio nuevo: la caja no carga un total que el vendedor no vio.
+
+Los avisos de existencias de cada línea se juntan en el aviso de la pantalla, como hoy.
+
+### 7.4 A qué venta pertenece
+
+Si la cuenta es una mesa real, después del autoguardado ya hay `sale_id` y se escribe en el pedido.
+Si es Delivery o Take Away, el carrito vive solo en la sesión y la venta no existe todavía: el id
+del pedido se guarda en una clave de sesión nueva (`sales_agent_applied`), `postComplete()` la
+resuelve al cerrar la venta, y `Sale_lib::clear_all()` la limpia.
+
+## 8. Peticiones del panel
+
+### 8.1 Las rutas
+
+| Ruta | Qué hace | ¿Llama al modelo? |
+|---|---|---|
+| `POST sales_agent/message` | Texto o audio. Crea el pedido si no hay uno abierto. Responde JSON. | Sí (salvo aprobar/cancelar por voz) |
+| `POST sales_agent/answer` | El vendedor eligió una opción con un clic, o la omitió. | No |
+| `POST sales_agent/edit` | Cambió una cantidad o quitó una línea en la tabla. | No |
+| `POST sales_agent/cancel` | Canceló el pedido. | No |
+| `POST sales/agentApply` | Aprueba y carga a la cuenta. Responde el HTML de la caja. | No |
+
+Todas son POST, así que todas pasan por el filtro CSRF; el envoltorio de `$.ajax` de
+`partial/header_js.php` ya agrega el testigo.
+
+### 8.2 La sesión no se queda bloqueada
+
+`sales_agent/message` puede tardar varios segundos esperando a dos servicios externos. Con el
+manejador de sesiones en base de datos, la sesión queda bloqueada mientras dura la petición, y el
+buscador de productos del mismo cajero esperaría detrás. Por eso la acción lee de la sesión lo que
+necesita (empleado, mesa, modo, sede), **la cierra** (`Session::close()`) y solo entonces llama
+afuera. No vuelve a escribir en la sesión: el resultado va a la base (§2.4).
+
+### 8.3 El panel
+
+Una vista parcial (`sales/agent_panel.php`) incluida desde `register.php` encima de
+`#add_item_form`, solo si el interruptor está encendido, el empleado tiene el permiso y hay claves
+configuradas. Marcado de Bootstrap 3 y clases del tema, como el resto de la pantalla. Su JavaScript
+va en la misma vista, igual que el de `register.php`: así no toca los bloques `inject` de gulp.
+
+En cada redibujado, el servidor le pasa a la vista el pedido `open` de la sesión, si existe: el
+panel no depende de `sessionStorage` para sobrevivir a una recarga.
+
+En modo devolución, cotización, orden de trabajo, factura o entrega de preventa, el panel se
+muestra apagado con una línea que lo explica.
+
+## 9. Interruptor, permiso y límites
+
+- **Interruptor del negocio:** `sales_agent_enable` en `app_config`, sembrado en `'0'`, leído con
+  `?? '0'`. En la Configuración del negocio, donde están los de comandas y preventas.
+- **Permiso:** `sales_agent`, subpermiso del módulo `sales`, como `sales_change_price` y
+  `sales_delete`. No es un módulo propio: no tiene pantalla ni entrada de menú. Se comprueba con
+  `has_grant('sales_agent')` **y** `has_grant('sales')`, nunca con `has_module_grant()`, que resuelve
+  por prefijo.
+- **No se concede a nadie** en la migración. Después del despliegue hay que correr
+  `php spark platform:support-employee`.
+- **Tope de uso:** `sales_agent_daily_limit` (mensajes por día y por negocio), y un límite por
+  empleado y minuto con el `Throttler` de CodeIgniter. Al llegar al tope, el panel lo dice y la caja
+  sigue.
+- **Quién puede encender el interruptor** (cada negocio o solo la plataforma) es una decisión
+  abierta del dueño (funcional §6.1). El diseño admite las dos.
+
+## 10. Configuración y secretos
+
+Variables de entorno del contenedor, declaradas en los compose como `${VAR:-}` y con valor solo en
+el `.env` sin versionar de cada servidor. **Ninguna clave en el repositorio: es público.**
+
+| Variable | Para qué |
+|---|---|
+| `ANTHROPIC_API_KEY` | La lee el SDK. |
+| `SALES_AGENT_MODEL` | Por defecto `claude-opus-5-5`. |
+| `SALES_AGENT_STT_DRIVER` | El proveedor de voz a texto elegido. |
+| La clave de ese proveedor | Según el que gane la Entrega 0. |
+
+Sin `ANTHROPIC_API_KEY` el agente se considera apagado en todos los negocios, diga lo que diga su
+interruptor. Sin la clave de voz, el panel funciona solo por texto y el botón del micrófono no se
+dibuja.
+
+Las claves son de la plataforma (Micronuba), no de cada negocio. Los mensajes de error se guardan
+con la clave redactada (lección de PLAGIE: la clave de Gemini quedó en texto plano en su tabla de
+uso).
+
+No hay proceso de fondo nuevo: todo ocurre dentro de la petición web. No se agrega ningún servicio
+al compose.
+
+## 11. Costo y latencia: órdenes de magnitud
+
+Estimación con los precios de lista de la API a 2026-11 y supuestos que la Entrega 0 debe
+reemplazar por mediciones: prefijo de unas 6.000 fichas (instrucciones + carta de 275 productos),
+unas 500 fichas de salida por mensaje, 2 a 3 mensajes por pedido.
+
+| | `claude-opus-5-5` | `claude-haiku-5-5` |
+|---|---|---|
+| Mensaje con la caché caliente | ≈ USD 0,012 | < USD 0,001 |
+| Mensaje con la caché fría | ≈ USD 0,04 | < USD 0,002 |
+| 25 pedidos dictados al día, un mes | ≈ USD 30–50 | ≈ USD 1–2 |
+
+La voz a texto agrega menos de USD 2 al mes a ese volumen con cualquiera de los candidatos.
+
+La caché de la API dura 5 minutos desde el último uso. En una caja con ventas espaciadas, muchos
+primeros mensajes la encontrarán fría; hay una duración de 1 hora que cuesta el doble al escribir y
+conviene cuando hay dos o tres pedidos por hora. Se decide con el patrón real de uso.
+
+**Latencia.** La meta es que el pedido propuesto aparezca en unos 3 segundos desde que el vendedor
+suelta el botón. Este documento no promete esa cifra: se mide en la Entrega 0, por tramo (voz a
+texto, modelo, servidor). Si no se cumple, las palancas son, en orden: esfuerzo bajo, el modelo más
+pequeño, y el modo rápido de pago. Elegir entre ellas es decisión del dueño con los números delante.
+
+## 12. Seguridad y datos
+
+- **El modelo nunca decide permisos ni precios.** Solo emite ids y cantidades, y el servidor
+  revalida cada uno contra la base del negocio de la petición.
+- **Texto no confiable.** Lo que dice el vendedor y los nombres de la carta entran al modelo como
+  datos. Lo peor que logra un nombre de producto malicioso es un pedido propuesto equivocado, que el
+  vendedor ve antes de aprobar.
+- **Aislamiento entre negocios:** la carta se arma con la conexión del negocio de la petición; no
+  hay caché de carta compartida entre negocios en el servidor. La caché de la API se indexa por el
+  contenido exacto del prefijo.
+- **Qué sale del servidor:** a Anthropic, la carta, lo dicho y el pedido propuesto; al proveedor de
+  voz, el clip de audio. No van datos de clientes: el piloto no elige cliente.
+- **El audio no se guarda.** La transcripción sí, ligada al empleado. La voz de un empleado es un
+  dato personal (Ley 1581 de 2012): conviene informarlo al personal (funcional §6.4). Las
+  condiciones de retención de cada proveedor se revisan al elegirlo.
+- **Subida de audio:** tipo y tamaño validados (máx. 1 MB), nombre nunca tomado del cliente.
+- **Rastro:** §4. Responde quién dijo qué, qué propuso el agente, qué descartó el servidor, quién
+  aprobó y cómo.
+
+## 13. Migraciones y pruebas
+
+**Migraciones** (el contenedor las corre en todos los esquemas al arrancar; respaldo antes igual):
+
+1. `AddSalesAgent`: las tres tablas.
+2. `AddSalesAgentConfigKeys`: `sales_agent_enable = '0'`, `sales_agent_daily_limit`, sin sobrescribir
+   valores existentes.
+3. `AddSalesAgentPermission`: el permiso `sales_agent` bajo `sales`, sin concederlo.
+
+Textos en `es-MX` (la aplicación corre en `es-MX`; solo en `es-ES` no se ven) y en `en`.
+
+**Pruebas en CI**, con el cliente del modelo y el de voz falsos:
+
+- Validación de la salida del modelo: id fuera del catálogo, artículo borrado, `line_id` ajeno,
+  cantidad inválida, artículo por peso sin peso, candidato único, tope de líneas.
+- Carga: todo o nada; combo con cantidad; mesa real con autoguardado fallido; mesa cambiada; precio
+  cambiado; reenvío del formulario; pedido de otra sesión; pedido vencido; preguntas abiertas.
+- Aprobación por voz: la palabra exacta aprueba, una frase que la contiene no.
+- Puertas: interruptor apagado, sin permiso, sin clave, sin tablas → la caja se dibuja y cobra.
+- Cada prueba deja `app_config` como lo encontró: la base de pruebas es compartida entre archivos.
+
+**Evaluación** (fuera de CI, cuesta dinero, se corre a pedido): un archivo de frases → operaciones
+esperadas sobre una carta fija, sembrado con las frases de la Entrega 0 y ampliado con lo que deje
+`sales_agent_messages` en el piloto. Es lo que dice si un cambio de instrucciones o de modelo mejoró
+o empeoró.
+
+## 14. Lo que se toma de PLAGIE y lo que se descartó
+
+**De PLAGIE:** interfaz delante del cliente de IA; permisos resueltos en el servidor antes de
+llamar al modelo; todo id que el modelo devuelve se valida contra una lista del servidor; clave
+redactada en los errores; registro de fichas por llamada; límite por usuario.
+
+**Descartado:**
+
+| Alternativa | Por qué no |
+|---|---|
+| Que el panel envíe los formularios de la caja (`sales/add`, `editItem`) | `add` no recibe cantidad, el número de línea solo sale del HTML, y varias peticiones seguidas no son todo-o-nada. |
+| Área intermedia que la caja «jala» en el siguiente redibujado, como comandas | Comandas lo necesita porque el celular es otra sesión. Aquí es la misma: una acción directa es más simple y tiene un único momento de carga. |
+| Guardar el pedido propuesto en la sesión | Obliga a mantener la sesión bloqueada durante la llamada al modelo (§8.2) y no deja rastro. |
+| Reconocimiento de voz del navegador (Web Speech API) | Depende del navegador y de un servicio sin compromiso de disponibilidad, no admite la carta como vocabulario, y la transcripción no pasaría por el servidor. |
+| Micrófono siempre abierto o palabra de activación | Ruido, voces de clientes, costo, y aprobaciones accidentales. |
+| Voz a texto propia en un contenedor (Whisper) | Latencia y memoria en un VPS sin GPU. Compatible con «todo en contenedores» si más adelante se quiere. |
+| Servidor MCP para las herramientas | Agrega un proceso y un protocolo para algo que es una llamada dentro de la misma petición PHP. |
+| Managed Agents | §5.5. |
+
+## 15. Lo que hay que medir o confirmar antes de construir
+
+1. **Entrega 0:** precisión por proveedor de voz con frases de Casaletto y el micrófono real;
+   latencia por tramo; fichas reales de la carta; `claude-opus-5-5` con esfuerzo bajo frente a
+   `claude-haiku-5-5` en aciertos y segundos.
+2. **SDK de PHP:** versión mínima de PHP que exige (`composer.json` pide `^8.2`; CI corre 8.2, 8.3 y
+   8.4), que `composer audit` siga en cero, y la forma exacta en PHP de la salida estructurada y del
+   parámetro de respaldo ante rechazos (`fallbacks`), que la guía del SDK no documenta.
+3. **Restricciones del esquema JSON** de la salida estructurada (uniones por `op`, nulos).
+4. **`Session::close()`** con `DatabaseHandler`: que suelta el bloqueo y que nada posterior en la
+   petición intenta escribir la sesión.
+5. **El total del punto de control.** Debe ser exactamente lo que el pedido suma a la cuenta, con
+   impuestos y descuento como los calcula `Sale_lib`/`Tax_lib`. Hay que confirmar si se puede
+   calcular sobre un carrito de trabajo sin tocar el de la sesión, o si en el piloto se muestra el
+   subtotal de líneas y el total real lo da la caja al cargar. Para la Entrega 3 es obligatorio.
+6. **Tecla para hablar:** que no choque con los atajos de la caja (`ALT+1…`).
+7. **La carta de Casaletto:** cuántos vendibles hay hoy, cuántos con nombre casi igual o sin precio.
+8. **El modo de la caja de Casaletto:** si usan el navegador en modo quiosco, cómo queda concedido el
+   permiso de micrófono.
+
+## 16. La meta: que el agente cobre (Entrega 3)
+
+No se construye en el piloto; se deja trazado para que el piloto no lo estorbe.
+
+- El pedido gana un segundo estado de aprobación y una operación `set_payment` (medio de pago por
+  **código**, no por su texto traducido; monto recibido).
+- Segundo punto de control: total exacto (§15.5), pago, cambio.
+- La acción de cierre reutiliza `postComplete()`. Como ese método **no** comprueba que los pagos
+  cubran el total, el camino del agente lo comprueba él. El turno de caja abierto ya lo exige
+  `postComplete()`.
+- Se revisa la aprobación por voz: cerrar una venta e imprimir un recibo no se deshace con un clic.
+
+## 17. Entregas y despliegue
+
+| Entrega | Contenido | Sale a |
+|---|---|---|
+| 0 | Guion de medición (fuera del producto), informe. | — |
+| 1 | Migraciones, `Sales_agent*`, panel por texto, carga a la cuenta, pruebas. | staging |
+| 2 | Captura de audio, `Speech_to_text`, aprobar por voz. | staging → **producción: empieza el piloto** |
+| 3 | Cobro (§16). | Se define con el piloto. |
+
+Las entregas 1 y 2 van en ramas y entran a `develop` con CI en verde. A producción van **juntas**
+(D3), por `scripts/deploy.sh`, después de las 22:00, con respaldo. Después: variables en el `.env`
+del servidor, `php spark platform:support-employee`, encender el interruptor en Casaletto y dar el
+permiso a quienes vayan a probar. La vuelta atrás es imagen y respaldo juntos; apagar el interruptor
+basta para dejar la caja como antes sin volver atrás.
+
+## 18. Riesgos anotados
+
+- **Que no se entienda con el ruido del local.** Lo mide la Entrega 0 antes de construir; el texto
+  siempre queda.
+- **Latencia.** §11.
+- **Que el vendedor apruebe sin leer.** El agente reduce tecleo, no revisión. El punto de control
+  muestra poco y claro; las cantidades inusuales se resaltan.
+- **Costo sin techo.** Tope diario por negocio y límite por empleado (§9).
+- **Dependencia de dos servicios externos.** La caja no depende de ninguno (§2.6).
+- **Cambios de los modelos.** El modelo es una variable; la evaluación (§13) dice si uno nuevo sirve.
