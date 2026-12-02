@@ -23,6 +23,9 @@ return [
     // --- panel ---
 
     // --- voice ---
+    'voice_too_long'  => 'The recording is too long. Hold the button for less time, or type it.',
+    'voice_bad_audio' => 'The recording could not be read. Try again or type it.',
+    'voice_empty'     => 'Nothing was understood; try again or type it.',
 
     // --- config ---
 ];
