@@ -176,8 +176,9 @@ Salida estructurada (`outputConfig.format`, esquema JSON), no texto libre:
 
 Por qué salida estructurada y no herramientas con bucle: con la carta en el contexto, interpretar
 una frase no necesita consultar nada a mitad de camino, y una sola llamada es lo más rápido que se
-puede hacer. Además `claude-opus-5-5` rechaza forzar el uso de una herramienta (`tool_choice`
-`any`/`tool` devuelve 400), y la salida estructurada da el mismo resultado garantizado.
+puede hacer. Además la salida estructurada da el resultado garantizado sin depender de forzar una
+herramienta, que no todos los modelos admiten (`claude-opus-5-5` devuelve 400 con `tool_choice`
+`any`/`tool`): cambiar de modelo no obliga a cambiar el contrato.
 
 ### 5.3 Qué hace el servidor con eso (`Sales_agent_orders`)
 
@@ -212,10 +213,15 @@ cambian. **No se construye en el piloto.**
 - SDK oficial de PHP, `anthropic-ai/sdk`, detrás de una interfaz propia (`Ai_client_interface`) con
   una implementación falsa para las pruebas. La interfaz existe para poder probar sin red, no para
   cambiar de proveedor a la ligera.
-- Modelo por variable de entorno (`SALES_AGENT_MODEL`), **por defecto `claude-opus-5-5`** con
-  `effort: low`. En ese modelo el razonamiento no se puede apagar; el esfuerzo es el único control.
-- `claude-haiku-5-5` es entre uno y dos órdenes de magnitud más barato (§11) y previsiblemente más
-  rápido. Cuál se usa lo decide el dueño con los números de la Entrega 0, no este documento.
+- Modelo por variable de entorno (`SALES_AGENT_MODEL`), **por defecto `claude-haiku-5-5`**: lo
+  decidió el dueño el 2026-12-01 por costo (§11). Es el modelo de la familia pensado para trabajo
+  de mucho volumen y poca espera, que es lo que es interpretar un pedido contra una carta.
+- Esfuerzo bajo (`effort: low`). En ese modelo el razonamiento viene encendido y cuenta contra
+  `maxTokens`; con esfuerzo bajo piensa menos y puede no pensar en una frase simple. La respuesta
+  puede empezar con un bloque de razonamiento, así que se lee por tipo de bloque, no por posición.
+- Que sea el más barato no lo exime de la prueba: la Entrega 0 mide si empareja bien los nombres
+  de la carta. Si se queda corto, se cambia la variable a `claude-sonnet-5-5` sin tocar código; el
+  contrato de §5.2 es el mismo.
 - Sin `temperature` ni `top_p`: los modelos actuales los rechazan.
 - `maxTokens` holgado (4.000): cortar la respuesta a la mitad obliga a repetir la llamada.
 - Tiempo máximo corto y un solo reintento: pasado el límite, el panel dice que el agente no está
@@ -262,9 +268,9 @@ tres primeros cobran por segundo y sin mínimo por petición):
 
 | Proveedor y modelo | Transcribir | Vocabulario preferente | Total por minuto | Crédito de entrada |
 |---|---|---|---|---|
-| Deepgram Nova-3 (un idioma, grabado) | 0,0043/min | +0,0013/min | 0,0056 | USD 200, sin vencimiento ni tarjeta |
-| ElevenLabs Scribe v3 / v2 (por lotes) | 0,20/hora | +0,05/hora | 0,0042 | 4,5 horas gratis |
-| AssemblyAI Universal-2 | 0,15/hora | +0,05/hora | 0,0033 | USD 50, sin tarjeta |
+| Deepgram Nova-3 (un idioma, grabado) | 0,0043/min | +0,0013/min | 0,0056 | USD 200 de regalo, sin vencimiento ni tarjeta |
+| ElevenLabs Scribe v3 / v2 (por lotes) | 0,20/hora | +0,05/hora | 0,0042 | 4,5 horas gratis en el plan Free |
+| AssemblyAI Universal-2 | 0,15/hora | +0,05/hora | 0,0033 | USD 50 de regalo al registrarse, sin tarjeta |
 | AssemblyAI STT-3.7 | 0,21/hora | +0,05/hora | 0,0043 | el mismo |
 | OpenAI `gpt-4o-mini-transcribe` | ≈ 0,003/min | la página no lo menciona | 0,003 | no indica |
 | OpenAI `gpt-4o-transcribe` | ≈ 0,006/min | la página no lo menciona | 0,006 | no indica |
@@ -274,10 +280,24 @@ Un pedido dictado son unos 15 segundos de audio entre todos sus mensajes: con cu
 entre 0,1 y 0,15 centavos de dólar. El precio no decide.
 
 **Ninguna fuente consultada trae cifras de precisión en español**, y menos con nombres de carta y
-ruido de restaurante. Por eso el proveedor no se elige aquí: se elige en la Entrega 0 con frases
-grabadas en Casaletto. El primer controlador que se escribe para esa prueba es el de Deepgram:
-documenta español de Latinoamérica (`es-419`) y vocabulario preferente en español, y su crédito de
-entrada cubre la prueba y meses de piloto.
+ruido de restaurante. Por eso el proveedor no se elige aquí: se elige en la Entrega 0, pasando
+**las mismas grabaciones de Casaletto por Deepgram, ElevenLabs y AssemblyAI**. Los tres dan con qué
+probar sin pagar, y gana el que mejor entienda la carta.
+
+El «crédito de entrada» de la tabla **no es un cobro: es saldo que el proveedor regala** al abrir
+la cuenta. Cuánto dura cada uno al ritmo del piloto (25 pedidos al día, unas 3 horas de audio al
+mes), según lo que dice cada página (releídas el 2026-12-01):
+
+| Proveedor | Lo que regala | Cuánto dura en el piloto | Lo que la página no aclara |
+|---|---|---|---|
+| Deepgram | USD 200; «no expira», sin tarjeta | Unas 595 horas con vocabulario preferente: años | Nada relevante |
+| AssemblyAI | USD 50 al registrarse, sin tarjeta | Unas 250 horas: años | Si vence |
+| ElevenLabs | 4,5 horas de Scribe en el plan Free | Si es una sola vez, mes y medio; si se renueva cada mes, cubre el piloto | Si se renueva; y el plan Free no trae licencia comercial (aparece desde Starter, USD 6 al mes) |
+
+El regalo no elige al proveedor: aun pagando, la voz cuesta alrededor de USD 1 al mes. Lo que sí
+cambia con ElevenLabs es que, para usarlo en un negocio, hay que contar con los USD 6 mensuales del
+plan con licencia comercial mientras su página no diga otra cosa; con eso pasa a ser el más caro de
+los tres, por poco dinero. Si en la prueba entiende claramente mejor, se paga.
 
 El modelo de lenguaje es la segunda defensa: recibe la transcripción **y la carta**, y empareja
 «jamburguesa clásica» con el producto correcto.
@@ -405,7 +425,7 @@ el `.env` sin versionar de cada servidor. **Ninguna clave en el repositorio: es 
 | Variable | Para qué |
 |---|---|
 | `ANTHROPIC_API_KEY` | La lee el SDK. |
-| `SALES_AGENT_MODEL` | Por defecto `claude-opus-5-5`. |
+| `SALES_AGENT_MODEL` | Por defecto `claude-haiku-5-5` (§5.5). |
 | `SALES_AGENT_STT_DRIVER` | El proveedor de voz a texto elegido. |
 | La clave de ese proveedor | Según el que gane la Entrega 0. |
 
@@ -522,8 +542,8 @@ redactada en los errores; registro de fichas por llamada; límite por usuario.
 ## 15. Lo que hay que medir o confirmar antes de construir
 
 1. **Entrega 0:** precisión por proveedor de voz con frases de Casaletto y el micrófono real;
-   latencia por tramo; fichas reales de la carta; `claude-opus-5-5` con esfuerzo bajo frente a
-   `claude-haiku-5-5` en aciertos y segundos.
+   latencia por tramo; fichas reales de la carta; aciertos y segundos de `claude-haiku-5-5` (el
+   elegido), con `claude-sonnet-5-5` como comparación por si se queda corto.
 2. **SDK de PHP:** versión mínima de PHP que exige (`composer.json` pide `^8.2`; CI corre 8.2, 8.3 y
    8.4), que `composer audit` siga en cero, y la forma exacta en PHP de la salida estructurada y del
    parámetro de respaldo ante rechazos (`fallbacks`), que la guía del SDK no documenta.

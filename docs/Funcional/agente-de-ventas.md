@@ -197,6 +197,7 @@ entra nada.
 | D12 | Se puede aprobar por voz, solo con la palabra exacta. | Propuesto |
 | D13 | Panel dentro de la pantalla de Ventas, no ventana flotante. | Propuesto |
 | D14 | El audio no se guarda; el texto de lo dicho, sí. | Propuesto |
+| D15 | El agente usa el modelo más económico de Claude (Haiku 5.5): alrededor de USD 1 al mes al ritmo del piloto. Si en la prueba no entiende bien la carta, se sube al siguiente. | Decidido 2026-12-01 |
 
 ## 6. Lo que el dueño tiene que decidir
 
@@ -206,7 +207,10 @@ entra nada.
    propone un tope diario de uso por negocio en cualquier caso.
 2. **Con qué proveedor de voz a texto.** Hay varios buenos y baratos; cuál entiende mejor los
    nombres de la carta de Casaletto, con el ruido del local, **solo se sabe probando**. Antes de
-   construir se propone una prueba corta con frases grabadas en el local (§7, Entrega 0).
+   construir se propone una prueba corta con frases grabadas en el local (§7, Entrega 0), pasando
+   las mismas grabaciones por tres proveedores (Deepgram, ElevenLabs y AssemblyAI). Los tres regalan
+   saldo para probar, y con cualquiera la voz cuesta alrededor de USD 1 al mes: gana el que mejor
+   entienda, no el más barato.
 3. **Aprobar por voz (D12).** Es cómodo; el riesgo es una aprobación que el vendedor no quiso dar.
    En el piloto lo aprobado solo entra a la cuenta y todavía se cobra a mano, así que el daño
    posible es pequeño. Cuando el agente cobre, conviene volver a pensarlo.
