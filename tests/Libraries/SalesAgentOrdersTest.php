@@ -349,6 +349,83 @@ final class SalesAgentOrdersTest extends CIUnitTestCase
         ];
     }
 
+    /**
+     * A product not sold by weight takes whole numbers only. With quantity_decimals 0, «1,5» used to be
+     * shown as «2» and loaded as 1.5: what the seller approves must be what is loaded. Refused
+     * wherever a quantity comes in -- the model's add, ask_choice and set_quantity, the seller's edit
+     * and answer -- with bad_quantity.
+     */
+    public function testAFractionOfAUnitProductIsRejectedEverywhere(): void
+    {
+        $order  = $this->open();
+        $burger = $this->makeItem('hamburguesa');
+        $one    = $this->makeItem('papas francesa');
+        $two    = $this->makeItem('papas criollas');
+        $cheese = $this->makeItem('queso', '30000.00', 'kg');
+
+        $rejected = $this->apply($order, [
+            ['op' => 'add', 'item_id' => $burger, 'quantity' => '1.5', 'heard' => 'hamburguesa y media'],
+            ['op' => 'add', 'item_id' => $burger, 'quantity' => '1,5'],
+            ['op' => 'add', 'item_id' => $burger, 'quantity' => 2.5],
+            ['op' => 'ask_choice', 'heard' => 'papas', 'quantity' => '1,5', 'candidate_item_ids' => [$one, $two]],
+        ]);
+
+        $this->assertSame(array_fill(0, 4, Sales_agent_orders::REASON_BAD_QUANTITY), $this->reasons($rejected));
+        $this->assertSame([], $this->lines($order));
+        $this->assertSame([], $this->questions($order));
+
+        $this->assertSame([], $this->apply($order, [['op' => 'add', 'item_id' => $burger, 'quantity' => '2']]));
+        $line = (int) $this->lines($order)[0]['sales_agent_order_line_id'];
+
+        $this->assertSame([Sales_agent_orders::REASON_BAD_QUANTITY], $this->reasons($this->apply($order, [['op' => 'set_quantity', 'line_id' => $line, 'quantity' => '0.5']])));
+        $this->assertFalse($this->agent->set_line_quantity($order, $line, '1,5'));
+        $this->assertSame(Sales_agent_orders::REASON_BAD_QUANTITY, $this->agent->last_error());
+        $this->assertTrue($this->agent->set_line_quantity($order, $line, '3'));
+        $this->assertSame('', $this->agent->last_error());
+        $this->assertSame('3.000', $this->lines($order)[0]['quantity']);
+
+        // A choice between a weight and a unit product may carry «1,5»; picking the unit one cannot.
+        $this->assertSame([], $this->apply($order, [['op' => 'ask_choice', 'heard' => 'queso o papas', 'quantity' => '1,5', 'candidate_item_ids' => [$cheese, $one]]]));
+        $question = (int) $this->questions($order)[0]['question_id'];
+        $this->assertFalse($this->agent->answer_question($order, $question, $one, null));
+        $this->assertSame(Sales_agent_orders::REASON_BAD_QUANTITY, $this->agent->last_error());
+        $this->assertTrue($this->agent->answer_question($order, $question, $cheese, null));
+        $this->assertSame('1.500', array_column($this->lines($order), 'quantity', 'item_id')[$cheese]);
+    }
+
+    /**
+     * A product sold by weight takes «1,5» as typed, and shows every decimal it will be loaded with
+     * even where the business shows whole quantities.
+     */
+    public function testAFractionOfAWeightProductIsAcceptedAndShownWhole(): void
+    {
+        $order  = $this->open();
+        $cheese = $this->makeItem('queso', '30000.00', 'kg');
+
+        $this->assertSame([], $this->apply($order, [['op' => 'add', 'item_id' => $cheese, 'quantity' => '1,5']]));
+        $this->assertSame('1.500', $this->lines($order)[0]['quantity']);
+
+        $line = $this->agent->state($order, $this->context())['lines'][0];
+        $this->assertSame('1.5', $line['quantity']);
+        $this->assertMatchesRegularExpression('/^1[,.]500$/', $line['quantity_display']);
+    }
+
+    /**
+     * A unit line stored with a fraction (before the rule, or a product that stopped being sold by
+     * weight) is shown with its decimals, never rounded to the business's whole quantities.
+     */
+    public function testAUnitLineIsNeverShownRoundedAwayFromWhatWillBeLoaded(): void
+    {
+        $order = $this->open();
+        $item  = $this->makeItem('antes de la regla');
+        $this->lines->add_line($order, $item, '1.500', '10.00', '');
+
+        $line = $this->agent->state($order, $this->context())['lines'][0];
+
+        $this->assertSame('1.5', $line['quantity']);
+        $this->assertMatchesRegularExpression('/^1[,.]5$/', $line['quantity_display']);
+    }
+
     public function testAnEmptyQuantityMeansNoQuantity(): void
     {
         $order = $this->open();
