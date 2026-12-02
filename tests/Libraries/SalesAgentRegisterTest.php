@@ -6,6 +6,7 @@ namespace Tests\Libraries;
 
 use App\Libraries\Register_line_adder;
 use App\Libraries\Sale_lib;
+use App\Libraries\Sales_agent_orders;
 use App\Libraries\Sales_agent_register;
 use App\Models\Sales_agent_order;
 use App\Models\Sales_agent_order_line;
@@ -107,7 +108,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
     {
         $cart = $this->seedCart();
 
-        $result = $this->register->apply($this->saleLib, 999999999, $this->context());
+        $result = $this->approve(999999999);
 
         $this->assertRefused('not_found', $result, $cart);
         $this->assertNull($result['order']);
@@ -122,7 +123,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $order = $this->makeOrder([[$item, '1', '10.00']], null, self::OTHER_HASH);
         $cart  = $this->seedCart();
 
-        $result = $this->register->apply($this->saleLib, $order, $this->context());
+        $result = $this->approve($order);
 
         $this->assertRefused('not_found', $result, $cart);
         $this->assertNull($result['order']);
@@ -138,7 +139,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
             $order = $this->makeOrder([[$item, '1', '10.00']]);
             model(Sales_agent_order::class, false)->set_status($order, $status);
 
-            $this->assertRefused('not_open', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+            $this->assertRefused('not_open', $this->approve($order), $cart);
         }
     }
 
@@ -154,10 +155,10 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
             ->update(['updated_at' => date('Y-m-d H:i:s', time() - (Sales_agent_order::EXPIRY_MINUTES + 1) * 60)]);
         $cart = $this->seedCart();
 
-        $this->assertRefused('expired', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        $this->assertRefused('expired', $this->approve($order), $cart);
         $this->assertSame(Sales_agent_order::STATUS_EXPIRED, $this->orderStatus($order));
 
-        $this->assertRefused('expired', $this->register->apply($this->saleLib, $order, $this->context()), $cart, 'Already marked: still expired.');
+        $this->assertRefused('expired', $this->approve($order), $cart, 'Already marked: still expired.');
     }
 
     /**
@@ -172,13 +173,13 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
             $order = $this->makeOrder([[$item, '1', '10.00']]);
             model(Sales_agent_order::class, false)->save_questions($order, [['question_id' => 1, 'kind' => $kind, 'heard' => 'algo']], 2);
 
-            $this->assertRefused('pending_questions', $this->register->apply($this->saleLib, $order, $this->context()), $cart, $kind);
+            $this->assertRefused('pending_questions', $this->approve($order), $cart, $kind);
         }
 
         $order = $this->makeOrder([[$item, '1', '10.00']]);
         model(Sales_agent_order::class, false)->save_questions($order, [['question_id' => 1, 'kind' => 'not_found', 'heard' => 'pizza']], 2);
 
-        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok']);
+        $this->assertTrue($this->approve($order)['ok']);
     }
 
     public function testAnOrderWithoutLinesIsEmpty(): void
@@ -186,7 +187,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $order = $this->makeOrder([]);
         $cart  = $this->seedCart();
 
-        $this->assertRefused('empty', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        $this->assertRefused('empty', $this->approve($order), $cart);
     }
 
     public function testOnlyPlainSaleModeLoadsAnOrder(): void
@@ -197,7 +198,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         foreach (['return', 'sale_quote', 'sale_invoice', 'sale_work_order'] as $mode) {
             $order = $this->makeOrder([[$item, '1', '10.00']]);
 
-            $this->assertRefused('wrong_mode', $this->register->apply($this->saleLib, $order, $this->context(['mode' => $mode])), $cart, $mode);
+            $this->assertRefused('wrong_mode', $this->approve($order, ['mode' => $mode]), $cart, $mode);
         }
     }
 
@@ -211,13 +212,13 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $cart = $this->seedCart();
 
         $forTable = $this->makeOrder([[$item, '1', '10.00']], 7);
-        $this->assertRefused('wrong_account', $this->register->apply($this->saleLib, $forTable, $this->context(['dinner_table_id' => 8])), $cart);
-        $this->assertRefused('wrong_account', $this->register->apply($this->saleLib, $forTable, $this->context(['dinner_table_id' => null])), $cart);
+        $this->assertRefused('wrong_account', $this->approve($forTable, ['dinner_table_id' => 8]), $cart);
+        $this->assertRefused('wrong_account', $this->approve($forTable, ['dinner_table_id' => null]), $cart);
 
         $forNone = $this->makeOrder([[$item, '1', '10.00']], null);
-        $this->assertRefused('wrong_account', $this->register->apply($this->saleLib, $forNone, $this->context(['dinner_table_id' => 7])), $cart);
+        $this->assertRefused('wrong_account', $this->approve($forNone, ['dinner_table_id' => 7]), $cart);
 
-        $this->assertTrue($this->register->apply($this->saleLib, $forTable, $this->context(['dinner_table_id' => 7]))['ok'], 'The same account loads.');
+        $this->assertTrue($this->approve($forTable, ['dinner_table_id' => 7])['ok'], 'The same account loads.');
     }
 
     /**
@@ -231,7 +232,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $order = $this->makeOrder([[$item, '1', '10.00'], [$same, '1', '10.00']]);
         $cart  = $this->seedCart();
 
-        $result = $this->register->apply($this->saleLib, $order, $this->context());
+        $result = $this->approve($order);
 
         $this->assertRefused('price_changed', $result, $cart);
 
@@ -240,7 +241,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $this->assertSame(0, bccomp((string) $shown[$same], '10.00', 2));
         $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order));
 
-        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok'], 'Approved again at the new price, it loads.');
+        $this->assertTrue($this->approve($order)['ok'], 'Approved again at the new price, it loads.');
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -259,12 +260,12 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $this->db->table('items')->where('item_id', $deleted)->update(['deleted' => 1]);
         $cart = $this->seedCart();
 
-        $this->assertRefused('add_failed', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        $this->assertRefused('add_failed', $this->approve($order), $cart);
         $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order), 'The claim was given back.');
 
         // Approvable again: once the product can be sold, the same order loads.
         $this->db->table('items')->where('item_id', $deleted)->update(['deleted' => 0]);
-        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok']);
+        $this->assertTrue($this->approve($order)['ok']);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -279,11 +280,11 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $item  = $this->makeItem('dos veces', '10.00');
         $order = $this->makeOrder([[$item, '1', '10.00']]);
 
-        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok']);
+        $this->assertTrue($this->approve($order)['ok']);
         $this->assertSame(Sales_agent_order::STATUS_APPLYING, $this->orderStatus($order));
         $cart = $this->saleLib->get_cart();
 
-        $this->assertRefused('not_open', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        $this->assertRefused('not_open', $this->approve($order), $cart);
         $this->assertSame(0, bccomp($this->quantities()[$item], '1', 3), 'Loaded once.');
     }
 
@@ -311,10 +312,10 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $item  = $this->makeItem('a medias', '10.00');
         $order = $this->makeOrder([[$item, '1', '10.00']]);
 
-        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok']);
+        $this->assertTrue($this->approve($order)['ok']);
 
         $this->assertNull(model(Sales_agent_order::class, false)->get_open(self::HASH), 'Not offered in the panel.');
-        $this->assertSame('not_open', $this->register->apply($this->saleLib, $order, $this->context())['error']);
+        $this->assertSame('not_open', $this->approve($order)['error']);
     }
 
     /**
@@ -324,16 +325,101 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
     {
         $item  = $this->makeItem('devuelto', '10.00');
         $order = $this->makeOrder([[$item, '1', '10.00']]);
-        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok']);
+        $this->assertTrue($this->approve($order)['ok']);
 
         $this->register->release($order);
 
         $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order));
         $this->assertSame($order, (int) model(Sales_agent_order::class, false)->get_open(self::HASH)['sales_agent_order_id']);
 
+        $this->claim($order);
         $this->register->mark_applied($order, 'button', null);
         $this->register->release($order);
         $this->assertSame(Sales_agent_order::STATUS_APPLIED, $this->orderStatus($order), 'Only a claimed order is released.');
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // What is loaded is what the panel showed
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * THE CASE THE VERSION EXISTS FOR. The panel showed one line; a slow model answer (the session is
+     * closed while the model thinks) added another after the panel was drawn. Approving what was shown
+     * loads nothing: the order is not what the seller saw. It is open again, to look at and approve.
+     */
+    public function testALineAddedAfterThePanelWasDrawnIsNotLoaded(): void
+    {
+        $shown  = $this->makeItem('mostrado', '10.00');
+        $unseen = $this->makeItem('nunca visto', '10.00');
+        $order  = $this->makeOrder([[$shown, '1', '10.00']]);
+        $agent  = new Sales_agent_orders();
+        $state  = $agent->state($order, ['item_location' => self::LOCATION, 'cart' => [], 'customer_id' => NEW_ENTRY, 'discount' => '0', 'discount_type' => PERCENT, 'dinner_table_id' => null]);
+        $this->assertSame($this->versionOf($order), $state['version'], 'The panel shows the version apply() checks.');
+
+        $this->assertSame([], $agent->apply_operations($order, [['op' => 'add', 'item_id' => $unseen, 'quantity' => '1', 'heard' => 'tarde']]));
+        $cart = $this->seedCart();
+
+        $result = $this->register->apply($this->saleLib, $order, $this->context(['order_version' => $state['version']]));
+
+        $this->assertRefused('changed', $result, $cart);
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order), 'Released: open again.');
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $result['order']['status']);
+        $this->assertCount(2, $result['order']['lines'], 'The order handed back is what it holds now.');
+
+        // Seen again (a new version), it loads -- both lines.
+        $this->assertTrue($this->approve($order)['ok']);
+        $this->assertSame(0, bccomp($this->quantities()[$unseen], '1', 3));
+    }
+
+    /**
+     * A question the seller never saw changes the version too, even one that would not block (a
+     * "not found" notice), and so does a quantity changed behind the panel.
+     */
+    public function testAnyChangeAfterThePanelWasDrawnStopsTheLoad(): void
+    {
+        $item  = $this->makeItem('cambiante', '10.00');
+        $agent = new Sales_agent_orders();
+        $cart  = $this->seedCart();
+
+        $noticed = $this->makeOrder([[$item, '1', '10.00']]);
+        $version = $this->versionOf($noticed);
+        $agent->apply_operations($noticed, [['op' => 'not_found', 'heard' => 'pizza']]);
+        $this->assertRefused('changed', $this->register->apply($this->saleLib, $noticed, $this->context(['order_version' => $version])), $cart, 'a question');
+
+        $edited  = $this->makeOrder([[$item, '1', '10.00']]);
+        $version = $this->versionOf($edited);
+        $this->assertTrue($agent->set_line_quantity($edited, (int) model(Sales_agent_order_line::class, false)->get_lines($edited)[0]['sales_agent_order_line_id'], '3'));
+        $this->assertRefused('changed', $this->register->apply($this->saleLib, $edited, $this->context(['order_version' => $version])), $cart, 'a quantity');
+    }
+
+    /**
+     * Without a version -- a page drawn before it existed, a hand-made POST -- nothing is loaded.
+     */
+    public function testWithoutAVersionNothingIsLoaded(): void
+    {
+        $item  = $this->makeItem('sin versión', '10.00');
+        $order = $this->makeOrder([[$item, '1', '10.00']]);
+        $cart  = $this->seedCart();
+
+        $this->assertRefused('changed', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        $this->assertRefused('changed', $this->register->apply($this->saleLib, $order, $this->context(['order_version' => str_repeat('0', 64)])), $cart);
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order));
+    }
+
+    /**
+     * The version the panel showed, unchanged: the order loads, exactly its lines.
+     */
+    public function testTheVersionShownLoadsTheOrder(): void
+    {
+        $item  = $this->makeItem('igual que se vio', '10.00');
+        $order = $this->makeOrder([[$item, '2', '10.00']]);
+        $state = (new Sales_agent_orders())->state($order, ['item_location' => self::LOCATION, 'cart' => [], 'customer_id' => NEW_ENTRY, 'discount' => '0', 'discount_type' => PERCENT, 'dinner_table_id' => null]);
+
+        $result = $this->register->apply($this->saleLib, $order, $this->context(['order_version' => $state['version']]));
+
+        $this->assertTrue($result['ok'], $result['error']);
+        $this->assertSame(Sales_agent_order::STATUS_APPLYING, $result['order']['status']);
+        $this->assertSame([$item => '2.000'], $this->quantities());
     }
 
     public function testAQuantityThatIsNotAPositiveNumberIsNotLoaded(): void
@@ -343,7 +429,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $order = $this->makeOrder([[$other, '1', '10.00'], [$item, '0', '10.00']]);
         $cart  = $this->seedCart();
 
-        $this->assertRefused('add_failed', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        $this->assertRefused('add_failed', $this->approve($order), $cart);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -361,7 +447,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $order   = $this->makeOrder([[$kitItem, '2', '30.00']]);
         $this->seedCart();
 
-        $result = $this->register->apply($this->saleLib, $order, $this->context());
+        $result = $this->approve($order);
 
         $this->assertTrue($result['ok']);
         $this->assertSame('', $result['error']);
@@ -375,6 +461,31 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
     }
 
     /**
+     * A recipe with a deleted ingredient ("Pavo navideño" in Casaletto) is loaded and charged: the
+     * kit and both ingredients. The deleted product itself, asked for on its own, still is not (see
+     * testALineThatCannotGoInLeavesTheCartAsItWas).
+     */
+    public function testAKitWithADeletedIngredientIsLoadedAndCharged(): void
+    {
+        $bread   = $this->makeItem('pan', '10.00');
+        $deleted = $this->makeItem('ingrediente borrado', '4.00');
+        $kitItem = $this->makeKit('pavo', '30.00', [[$bread, '1'], [$deleted, '1']]);
+        $this->db->table('items')->where('item_id', $deleted)->update(['deleted' => 1]);
+        $order = $this->makeOrder([[$kitItem, '1', '30.00']]);
+
+        $result = $this->approve($order);
+
+        $this->assertTrue($result['ok'], $result['error']);
+
+        $quantities = $this->quantities();
+        $this->assertSame(0, bccomp($quantities[$kitItem], '1', 3));
+        $this->assertSame(0, bccomp($quantities[$deleted], '1', 3));
+
+        $kitLine = array_values(array_filter($this->saleLib->get_cart(), static fn (array $line): bool => (int) $line['item_id'] === $kitItem))[0];
+        $this->assertSame(0, bccomp((string) $kitLine['price'], '30.00', 2), 'The dish is charged.');
+    }
+
+    /**
      * The discount handed over -- the one Sales::_effective_discount() answers -- is the one each
      * line gets, as when the cashier types the product.
      */
@@ -383,7 +494,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $item  = $this->makeItem('rebajado', '10.00');
         $order = $this->makeOrder([[$item, '3', '10.00']]);
 
-        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context(['discount' => '15', 'discount_type' => PERCENT]))['ok']);
+        $this->assertTrue($this->approve($order, ['discount' => '15', 'discount_type' => PERCENT])['ok']);
 
         $line = array_values($this->saleLib->get_cart())[0];
         $this->assertSame(0, bccomp((string) $line['discount'], '15', 2));
@@ -400,7 +511,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $full  = $this->makeItem('con existencias', '10.00');
         $order = $this->makeOrder([[$empty, '1', '10.00'], [$full, '1', '10.00']]);
 
-        $result = $this->register->apply($this->saleLib, $order, $this->context());
+        $result = $this->approve($order);
 
         $this->assertTrue($result['ok']);
         $this->assertSame([self::PREFIX . 'sin existencias: ' . lang('Sales.quantity_less_than_zero')], $result['warnings']);
@@ -416,6 +527,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $orders = model(Sales_agent_order::class, false);
 
         $byVoice = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->claim($byVoice);
         $this->register->mark_applied($byVoice, 'voice', 321);
         $row = $orders->get_order($byVoice);
         $this->assertSame(Sales_agent_order::STATUS_APPLIED, $row['status']);
@@ -424,10 +536,41 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $this->assertSame(321, (int) $row['sale_id']);
 
         $unknown = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->claim($unknown);
         $this->register->mark_applied($unknown, 'telepathy', null);
         $row = $orders->get_order($unknown);
         $this->assertSame('button', $row['approved_via']);
         $this->assertNull($row['sale_id']);
+    }
+
+    /**
+     * Only the order apply() claimed is marked applied: one that was released, cancelled, never
+     * claimed or already applied is left exactly as it is.
+     */
+    public function testMarkAppliedOnlyTouchesAClaimedOrder(): void
+    {
+        $item   = $this->makeItem('sin reclamar', '10.00');
+        $orders = model(Sales_agent_order::class, false);
+
+        $open = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->register->mark_applied($open, 'button', 77);
+        $row = $orders->get_order($open);
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $row['status']);
+        $this->assertNull($row['sale_id']);
+        $this->assertNull($row['applied_at']);
+
+        $cancelled = $this->makeOrder([[$item, '1', '10.00']]);
+        $orders->set_status($cancelled, Sales_agent_order::STATUS_CANCELLED);
+        $this->register->mark_applied($cancelled, 'button', 77);
+        $this->assertSame(Sales_agent_order::STATUS_CANCELLED, $this->orderStatus($cancelled));
+
+        $applied = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->claim($applied);
+        $this->register->mark_applied($applied, 'voice', 78);
+        $this->register->mark_applied($applied, 'button', 79);
+        $row = $orders->get_order($applied);
+        $this->assertSame('voice', $row['approved_via'], 'The first marking stands.');
+        $this->assertSame(78, (int) $row['sale_id']);
     }
 
     /**
@@ -439,6 +582,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $orders = model(Sales_agent_order::class, false);
 
         $waiting = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->claim($waiting);
         $this->register->mark_applied($waiting, 'button', null);
         $this->register->link_sale($waiting, 555);
         $this->assertSame(555, (int) $orders->get_order($waiting)['sale_id']);
@@ -453,6 +597,37 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $this->assertSame(Sales_agent_order::STATUS_OPEN, $row['status']);
 
         $this->register->link_sale(999999999, 558);
+    }
+
+    /**
+     * Claims the order as apply() does, for the tests of what comes after it.
+     */
+    private function claim(int $order): void
+    {
+        $this->assertTrue(model(Sales_agent_order::class, false)->claim_for_apply($order, self::HASH));
+    }
+
+    /**
+     * Approves the order as the panel would: with the version of what it holds right now, unless the
+     * overrides say otherwise.
+     *
+     * @param array<string, mixed> $overrides
+     *
+     * @return array{ok: bool, error: string, warnings: list<string>, order: ?array}
+     */
+    private function approve(int $order, array $overrides = []): array
+    {
+        return $this->register->apply($this->saleLib, $order, $this->context($overrides + ['order_version' => $this->versionOf($order)]));
+    }
+
+    /**
+     * The version the panel would show for the order now (Sales_agent_orders::state()).
+     */
+    private function versionOf(int $order): string
+    {
+        $row = model(Sales_agent_order::class, false)->get_order($order);
+
+        return Sales_agent_orders::version_of(model(Sales_agent_order_line::class, false)->get_lines($order), $row['pending_questions'] ?? []);
     }
 
     /**

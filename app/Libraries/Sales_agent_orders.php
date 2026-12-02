@@ -75,6 +75,12 @@ class Sales_agent_orders
     private Sales_agent_order $orders;
     private Sales_agent_order_line $lines;
 
+    /**
+     * Why the last answer_question(), set_line_quantity() or remove_line() answered false: one of the
+     * REASON_* codes, or '' after one that succeeded.
+     */
+    private string $last_error = '';
+
     public function __construct()
     {
         $this->orders = model(Sales_agent_order::class, false);
@@ -107,6 +113,10 @@ class Sales_agent_orders
      * second line: the seller dictated "una limonada... otra limonada" and wants two, and two lines of
      * the same product would be two rows to read at the approval.
      *
+     * Like every write here, it runs with the order's row locked and only while the order is `open`
+     * (Sales_agent_order::write_while_open()): a model answer that arrives after the seller approved
+     * is refused whole, with `not_open`, instead of adding lines to an order being loaded.
+     *
      * @param array $operations as the interpreter returned them: unvalidated, of any shape
      *
      * @return list<array{op: array, reason: string}> the discarded ones
@@ -114,37 +124,38 @@ class Sales_agent_orders
     public function apply_operations(int $order_id, array $operations): array
     {
         $operations = array_values($operations);
-        $order      = $this->orders->get_order($order_id);
 
-        if ($order === null || $order['status'] !== Sales_agent_order::STATUS_OPEN) {
-            return array_map(fn ($op): array => ['op' => $this->describe_op($op), 'reason' => self::REASON_NOT_OPEN], $operations);
-        }
+        return $this->orders->write_while_open($order_id, function (?array $order) use ($order_id, $operations): array {
+            if ($order === null) {
+                return array_map(fn ($op): array => ['op' => $this->describe_op($op), 'reason' => self::REASON_NOT_OPEN], $operations);
+            }
 
-        $questions = $order['pending_questions'];
-        $next_id   = max(1, (int) $order['next_question_id']);
-        $rejected  = [];
+            $questions = $order['pending_questions'];
+            $next_id   = max(1, (int) $order['next_question_id']);
+            $rejected  = [];
 
-        foreach ($operations as $index => $op) {
-            if ($index >= self::MAX_OPERATIONS) {
-                $reason = self::REASON_MALFORMED;
-            } else {
-                try {
-                    $reason = $this->apply_one($order_id, $op, $questions, $next_id);
-                } catch (Throwable $e) {
-                    log_message('critical', 'Agente de ventas (operación ' . $index . '): ' . $e->getMessage());
+            foreach ($operations as $index => $op) {
+                if ($index >= self::MAX_OPERATIONS) {
                     $reason = self::REASON_MALFORMED;
+                } else {
+                    try {
+                        $reason = $this->apply_one($order_id, $op, $questions, $next_id);
+                    } catch (Throwable $e) {
+                        log_message('critical', 'Agente de ventas (operación ' . $index . '): ' . $e->getMessage());
+                        $reason = self::REASON_MALFORMED;
+                    }
+                }
+
+                if ($reason !== null) {
+                    $rejected[] = ['op' => $this->describe_op($op), 'reason' => $reason];
                 }
             }
 
-            if ($reason !== null) {
-                $rejected[] = ['op' => $this->describe_op($op), 'reason' => $reason];
-            }
-        }
+            // Always saved, even unchanged: it is what moves updated_at, and the next question id.
+            $this->orders->save_questions($order_id, $questions, $next_id);
 
-        // Always saved, even unchanged: it is what moves updated_at, and the next question id.
-        $this->orders->save_questions($order_id, $questions, $next_id);
-
-        return $rejected;
+            return $rejected;
+        });
     }
 
     /**
@@ -153,80 +164,150 @@ class Sales_agent_orders
      *
      * False, with nothing changed, when the order is not open, the question is not in it, or the answer
      * does not fit the kind of question: a candidate that is not one of ITS candidates, a weight that is
-     * not a positive number, an answer to a `not_found` other than dismissing it.
+     * not a positive number, an answer to a `not_found` other than dismissing it. last_error() says why.
      */
     public function answer_question(int $order_id, int $question_id, ?int $item_id, ?string $quantity): bool
     {
-        $order = $this->open_order($order_id);
-
-        if ($order === null) {
-            return false;
-        }
-
-        $questions = $order['pending_questions'];
-        $next_id   = max(1, (int) $order['next_question_id']);
+        $this->last_error = '';
 
         try {
-            $reason = $this->resolve_question($order_id, $questions, $next_id, $question_id, $item_id, $quantity);
+            return $this->orders->write_while_open($order_id, function (?array $order) use ($order_id, $question_id, $item_id, $quantity): bool {
+                if ($order === null) {
+                    return $this->refuse(self::REASON_NOT_OPEN);
+                }
+
+                $questions = $order['pending_questions'];
+                $next_id   = max(1, (int) $order['next_question_id']);
+                $reason    = $this->resolve_question($order_id, $questions, $next_id, $question_id, $item_id, $quantity);
+
+                if ($reason !== null) {
+                    return $this->refuse($reason);
+                }
+
+                $this->orders->save_questions($order_id, $questions, $next_id);
+
+                return true;
+            });
         } catch (Throwable $e) {
+            // Rolled back: a half-placed answer never stays.
             log_message('critical', 'Agente de ventas (respuesta a la pregunta ' . $question_id . '): ' . $e->getMessage());
 
-            return false;
+            return $this->refuse(self::REASON_MALFORMED);
         }
-
-        if ($reason !== null) {
-            return false;
-        }
-
-        $this->orders->save_questions($order_id, $questions, $next_id);
-
-        return true;
     }
 
     /**
-     * The seller edited a line. A quantity of 0 removes it. False when the line is not in this order or
-     * the quantity is not a positive number.
+     * The seller edited a line. A quantity of 0 removes it. False when the order is not open, the line
+     * is not in it, the quantity is not a positive number, or it is not a whole number and the product
+     * is not sold by weight (last_error() says which).
      */
     public function set_line_quantity(int $order_id, int $line_id, string $quantity): bool
     {
-        if ($this->open_order($order_id) === null || $this->lines->get_line($order_id, $line_id) === null) {
-            return false;
-        }
+        $this->last_error = '';
 
-        if ($this->is_zero($quantity)) {
-            return $this->remove_line($order_id, $line_id);
-        }
+        return $this->orders->write_while_open($order_id, function (?array $order) use ($order_id, $line_id, $quantity): bool {
+            if ($order === null) {
+                return $this->refuse(self::REASON_NOT_OPEN);
+            }
 
-        $normalized = $this->parse_quantity($quantity);
+            $line = $this->lines->get_line($order_id, $line_id);
 
-        if ($normalized === null || ! $this->lines->set_quantity($order_id, $line_id, $normalized)) {
-            return false;
-        }
+            if ($line === null) {
+                return $this->refuse(self::REASON_BAD_LINE);
+            }
 
-        $this->orders->touch($order_id);
+            if ($this->is_zero($quantity)) {
+                return $this->remove_open_line($order_id, $line_id);
+            }
 
-        return true;
+            $normalized = $this->parse_quantity($quantity);
+
+            if ($normalized === null || ! $this->fits_line($line, $normalized)) {
+                return $this->refuse(self::REASON_BAD_QUANTITY);
+            }
+
+            if (! $this->lines->set_quantity($order_id, $line_id, $normalized)) {
+                return $this->refuse(self::REASON_BAD_LINE);
+            }
+
+            $this->orders->touch($order_id);
+
+            return true;
+        });
     }
 
     public function remove_line(int $order_id, int $line_id): bool
     {
-        if ($this->open_order($order_id) === null || ! $this->lines->remove_line($order_id, $line_id)) {
-            return false;
-        }
+        $this->last_error = '';
 
-        $this->orders->touch($order_id);
-
-        return true;
+        return $this->orders->write_while_open(
+            $order_id,
+            fn (?array $order): bool => $order === null ? $this->refuse(self::REASON_NOT_OPEN) : $this->remove_open_line($order_id, $line_id),
+        );
     }
 
     /**
-     * The seller cancelled the order. Only an open order changes.
+     * Why the last answer_question(), set_line_quantity() or remove_line() answered false, as a
+     * REASON_* code: `bad_quantity` for a quantity the product cannot be sold in, `not_open` for an
+     * order that is no longer open (being approved, applied, cancelled), and so on. '' after one that
+     * succeeded.
+     */
+    public function last_error(): string
+    {
+        return $this->last_error;
+    }
+
+    /**
+     * The seller cancelled the order. Only an open order changes: one being approved right now
+     * (`applying`) is not cancelled under the approval's feet.
      */
     public function cancel(int $order_id): void
     {
-        if ($this->open_order($order_id) !== null) {
-            $this->orders->set_status($order_id, Sales_agent_order::STATUS_CANCELLED);
+        $this->orders->write_while_open($order_id, function (?array $order) use ($order_id): void {
+            if ($order !== null) {
+                $this->orders->set_status($order_id, Sales_agent_order::STATUS_CANCELLED);
+            }
+        });
+    }
+
+    /**
+     * The fingerprint of what an order holds, which the panel sends back when the seller approves
+     * (`order_version`): Sales_agent_register::apply() loads the order only if, once claimed, it
+     * still holds exactly this. A line added, removed or changed by a request that finished after
+     * the panel was drawn -- a slow model answer, another tab -- changes it.
+     *
+     * Recipe: each line as `line_id:item_id:quantity:unit_price_shown` (quantity at 3 decimals, price
+     * at 2, as the columns hold them), sorted; then the ids of the open questions, sorted, numerically;
+     * the two lists joined as `lines#questions` and hashed with SHA-256. Question ids are never reused
+     * inside an order, so the ids alone tell a new question from an old one.
+     *
+     * @param list<array> $lines     rows of Sales_agent_order_line::get_lines()
+     * @param array       $questions the order's stored pending_questions
+     */
+    public static function version_of(array $lines, array $questions): string
+    {
+        $parts = [];
+
+        foreach ($lines as $line) {
+            $parts[] = (int) $line['sales_agent_order_line_id']
+                . ':' . (int) $line['item_id']
+                . ':' . self::fixed((string) $line['quantity'], self::COLUMN_SCALE)
+                . ':' . self::fixed((string) $line['unit_price_shown'], 2);
         }
+
+        sort($parts, SORT_STRING);
+
+        $ids = [];
+
+        foreach ($questions as $question) {
+            if (is_array($question) && isset($question['question_id'])) {
+                $ids[] = (int) $question['question_id'];
+            }
+        }
+
+        sort($ids, SORT_NUMERIC);
+
+        return hash('sha256', implode('|', $parts) . '#' . implode(',', $ids));
     }
 
     /**
@@ -335,6 +416,8 @@ class Sales_agent_orders
             'total'             => $total,
             'total_display'     => $total_display,
             'can_apply'         => $state_lines !== [] && ! $blocking && $matches_account && $quoted,
+            // Of exactly the lines and questions above: what the seller sees is what is approved.
+            'version' => self::version_of($order_lines, $order['pending_questions']),
         ];
     }
 
@@ -459,6 +542,12 @@ class Sales_agent_orders
             return self::REASON_UNKNOWN_ITEM;
         }
 
+        // "1,5" can only become a weight: if no candidate is sold by weight, whatever the seller picks
+        // could not take that quantity.
+        if ($quantity !== null && ! self::is_whole($quantity) && array_filter($orderable, static fn (array $item): bool => Item::unit_of_measure_is_weight($item['unit_of_measure'] ?? null)) === []) {
+            return self::REASON_BAD_QUANTITY;
+        }
+
         if (count($questions) >= self::MAX_QUESTIONS) {
             return self::REASON_TOO_MANY_LINES;
         }
@@ -508,14 +597,15 @@ class Sales_agent_orders
         }
 
         $line_id = $this->parse_id($op['line_id']);
+        $line    = $line_id === null ? null : $this->lines->get_line($order_id, $line_id);
 
-        if ($line_id === null || $this->lines->get_line($order_id, $line_id) === null) {
+        if ($line === null) {
             return self::REASON_BAD_LINE;
         }
 
         $quantity = $this->optional_quantity($op['quantity'] ?? null, $failed);
 
-        if ($failed || $quantity === null) {
+        if ($failed || $quantity === null || ! $this->fits_line($line, $quantity)) {
             return self::REASON_BAD_QUANTITY;
         }
 
@@ -676,6 +766,10 @@ class Sales_agent_orders
             }
 
             $quantity = bcadd('1', '0', $scale);
+        }
+
+        if (! Item::unit_of_measure_is_weight($item['unit_of_measure'] ?? null) && ! self::is_whole($quantity)) {
+            return self::REASON_BAD_QUANTITY;
         }
 
         foreach ($this->lines->get_lines($order_id) as $line) {
@@ -840,6 +934,62 @@ class Sales_agent_orders
         $normalized = Sale_lib::normalize_weight_input($raw);
 
         return $normalized !== null && bccomp($normalized, '0', 6) === 0;
+    }
+
+    /**
+     * A plain decimal with nothing after the point but zeros: "2", "2.000". Only a product sold by
+     * weight may take anything else. A unit product at "1.5" would be shown rounded to the business's
+     * quantity decimals ("2" with none) and loaded as 1.5: what is approved must be what is loaded.
+     */
+    private static function is_whole(string $quantity): bool
+    {
+        return preg_match('/^\d+(\.0*)?$/', $quantity) === 1;
+    }
+
+    /**
+     * Whether a line's product can take $quantity: anything for a weight, a whole number otherwise. A
+     * line whose product is gone is held to the stricter rule.
+     */
+    private function fits_line(array $line, string $quantity): bool
+    {
+        $item_id = (int) $line['item_id'];
+        $info    = $this->lines->get_items_info([$item_id])[$item_id] ?? null;
+
+        return self::is_whole($quantity) || ($info !== null && Item::unit_of_measure_is_weight($info['unit_of_measure']));
+    }
+
+    /**
+     * Takes a line out of an order already locked and open (inside write_while_open()).
+     */
+    private function remove_open_line(int $order_id, int $line_id): bool
+    {
+        if (! $this->lines->remove_line($order_id, $line_id)) {
+            return $this->refuse(self::REASON_BAD_LINE);
+        }
+
+        $this->orders->touch($order_id);
+
+        return true;
+    }
+
+    /**
+     * A decimal column value at exactly $scale decimals, for version_of(): "2", "2.0" and "2.000" are
+     * the same quantity and must hash the same. Anything that is not a plain number (it cannot come
+     * from a DECIMAL column) is kept as it is rather than thrown on.
+     */
+    private static function fixed(string $value, int $scale): string
+    {
+        return preg_match('/^-?\d+(\.\d+)?$/', $value) === 1 ? bcadd($value, '0', $scale) : $value;
+    }
+
+    /**
+     * Records why a seller's edit or answer was refused, and answers false.
+     */
+    private function refuse(string $reason): bool
+    {
+        $this->last_error = $reason;
+
+        return false;
     }
 
     private function scale(): int
@@ -1040,15 +1190,22 @@ class Sales_agent_orders
     /**
      * The quantity as the register shows a line: a weight is never shown with fewer decimals than it has
      * (register.php, $format_line_quantity), the rest with the business's quantity decimals.
+     *
+     * Never with fewer decimals than will be loaded, either: a unit line holds whole numbers
+     * (is_whole()), but one stored before that rule, or whose product stopped being sold by weight,
+     * shows every decimal it has instead of being rounded to what the business displays.
      */
     private function quantity_display(string $quantity, bool $by_weight): string
     {
-        if (! $by_weight) {
+        $config   = config(OSPOS::class)->settings;
+        $trimmed  = $this->trim_zeros($quantity);
+        $fraction = str_contains($trimmed, '.') ? strlen(substr($trimmed, strpos($trimmed, '.') + 1)) : 0;
+
+        if (! $by_weight && $fraction <= (int) ($config['quantity_decimals'] ?? 0)) {
             return to_quantity_decimals($quantity);
         }
 
-        $config    = config(OSPOS::class)->settings;
-        $digits    = Item_quantity::quantity_scale();
+        $digits    = max($by_weight ? Item_quantity::quantity_scale() : 0, $fraction);
         $formatter = new NumberFormatter($config['number_locale'], NumberFormatter::DECIMAL);
         $formatter->setAttribute(NumberFormatter::MIN_FRACTION_DIGITS, $digits);
         $formatter->setAttribute(NumberFormatter::MAX_FRACTION_DIGITS, $digits);

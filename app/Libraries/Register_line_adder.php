@@ -33,6 +33,14 @@ use Throwable;
  * It used to stay, and an order ticket's tab was then autosaved with the kit's representative item
  * and no ingredients, and the same dish (still unbilled) was added again on every redraw. What was
  * thrown is logged as critical and not passed on: each caller only has to read the boolean.
+ *
+ * A DELETED INGREDIENT DOES NOT STOP THE KIT
+ *
+ * A kit's components always go in with include_deleted, whoever calls. At the till (postAdd()) a
+ * component that fails leaves the kit's own line in the cart and the dish is charged; here a failed
+ * component reverts the whole kit, so without this a recipe with one deleted ingredient -- Casaletto
+ * has them -- would never be charged at all, from order tickets or from the agent. Whether the KIT
+ * may be sold is decided by its representative item, under the caller's include_deleted.
  */
 class Register_line_adder
 {
@@ -55,8 +63,8 @@ class Register_line_adder
      * Options:
      * - include_deleted (bool, false): also add a product that has been deleted. Order tickets pass
      *   true -- the dish was ordered while it existed and still has to be charged, the way
-     *   copy_entire_sale() reloads a tab. It reaches the product and a kit's representative item, not
-     *   a kit's components: add_item_kit() has no such switch.
+     *   copy_entire_sale() reloads a tab. It reaches the product and a kit's representative item. A
+     *   kit's components are always added deleted or not (see the class comment).
      * - discount (string, '0') and discount_type (int, PERCENT): the discount of a normal product.
      *   The till passes the business default or the selected customer's (Sales::_effective_discount()).
      * - merge_kit_discount (bool, false): how a kit is discounted. With false the kit carries only
@@ -152,8 +160,9 @@ class Register_line_adder
 
         // $discount is what add_item() left of it: with a fixed discount, the part the kit's own
         // line did not use is what its components get. The two options go as booleans because that
-        // is what add_item_kit() declares, and what the till ends up passing.
-        return $sale_lib->add_item_kit((string) $item_kit_id, $item_location, (float) $discount, (string) $discount_type, (bool) $price_option, (bool) $print_option, $stock_warning, $quantity);
+        // is what add_item_kit() declares, and what the till ends up passing. The components go in
+        // deleted or not: a sellable kit is charged whole (see the class comment).
+        return $sale_lib->add_item_kit((string) $item_kit_id, $item_location, (float) $discount, (string) $discount_type, (bool) $price_option, (bool) $print_option, $stock_warning, $quantity, [], true);
     }
 
     /**
