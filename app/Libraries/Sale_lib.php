@@ -2006,6 +2006,9 @@ class Sale_lib
         $this->remove_customer();
         $this->clear_cash_flags();
         $this->clear_presale_id();
+        // The sales agent's orders loaded into this cart before it had a sale: Sales::postComplete()
+        // links them first; any other way out of the cart leaves them applied without a sale.
+        $this->session->remove(Sales_agent_gate::SESSION_APPLIED_KEY);
     }
 
     /**
