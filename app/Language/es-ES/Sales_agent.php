@@ -44,6 +44,18 @@ return [
     'apply_stale_form'        => 'La pantalla estaba desactualizada y el pedido no se ha cargado. Apruébelo otra vez.',
 
     // --- controller ---
+    'controller_disabled'      => 'El agente de ventas está apagado para este negocio.',
+    'controller_no_permission' => 'No tienes permiso para usar el agente de ventas.',
+    'controller_limit_reached' => 'El agente ha llegado al tope de mensajes de hoy. Sigue por la caja; mañana vuelve a estar disponible.',
+    'controller_throttled'     => 'Estás enviando mensajes muy seguido. Espera un momento y vuelve a intentarlo.',
+    'controller_unavailable'   => 'El agente no está disponible en este momento; sigue por la caja.',
+    'controller_empty'         => 'Escribe o di el pedido antes de enviarlo.',
+    'controller_too_long'      => 'El mensaje es demasiado largo. Envía el pedido en partes más cortas.',
+    'controller_bad_audio'     => 'No se pudo leer la grabación. Vuelve a intentarlo o escríbelo.',
+    'controller_wrong_mode'    => 'El agente solo prepara ventas: cambia la caja a Venta para usarlo.',
+    'controller_not_found'     => 'Ya no hay un pedido abierto en esta caja. Dicta o escribe uno nuevo.',
+    'controller_rejected'      => 'No se ha podido hacer ese cambio. Revisa el pedido.',
+    'controller_bad_quantity'  => 'La cantidad no es válida. Escríbela con números, por ejemplo 2 o 0,735.',
 
     // --- panel ---
     // {0} lo reemplaza el panel en el navegador; estos textos se leen sin argumentos.
@@ -91,4 +103,6 @@ return [
     'voice_empty'     => 'No se entendió nada; vuelve a intentarlo o escríbelo.',
 
     // --- config ---
+    // Los textos de la pestaña de Configuración están en Config.php (sales_agent_*), como los de
+    // comandas y preventas.
 ];

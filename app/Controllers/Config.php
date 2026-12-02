@@ -6,6 +6,7 @@ use App\Libraries\Barcode_lib;
 use App\Libraries\Mailchimp_lib;
 use App\Libraries\Receiving_lib;
 use App\Libraries\Sale_lib;
+use App\Libraries\Sales_agent_gate;
 use App\Libraries\Tax_lib;
 use App\Libraries\Token_lib;
 use App\Libraries\Wiring_lock;
@@ -264,6 +265,9 @@ class Config extends Secure_Controller
         $data['currency_code'] = $this->config['currency_code'] ?? '';
         $data['dbVersion'] = mysqli_get_server_info($this->db->getConnection());
         $data['presales_open'] = $this->_presales_open();
+        // Whether this server has a model for the sales agent: without one the switch alone does nothing,
+        // and the tab says so instead of letting an administrator wonder why the panel never shows.
+        $data['sales_agent_has_ai'] = (new Sales_agent_gate())->has_ai();
 
         // Load all the license statements, they are already XSS cleaned in the private function
         $data['licenses'] = $this->_licenses();
@@ -1000,6 +1004,44 @@ class Config extends Secure_Controller
         }
 
         $success = $this->appconfig->batch_save($settings);
+
+        return $this->response->setJSON(['success' => $success, 'message' => lang('Config.saved_' . ($success ? '' : 'un') . 'successfully')]);
+    }
+
+    /**
+     * Saves the sales agent tab: the business's switch, the daily message cap and the quantity above
+     * which a proposed line is highlighted. Used in app/Views/configs/sales_agent_config.php.
+     *
+     * The switch is always written as an explicit '1' or '0', same reason as postSaveOrderTickets().
+     * The two numbers are whole numbers typed by an administrator: anything else is refused, not
+     * corrected, and nothing is saved. Switching the agent on here does not make it appear by itself:
+     * the employee also needs the `sales_agent` permission, and the server a model key
+     * (docs/Tecnico/agente-de-ventas.md section 9).
+     *
+     * @throws ReflectionException
+     * @return ResponseInterface
+     * @noinspection PhpUnused
+     */
+    public function postSaveSalesAgent(): ResponseInterface
+    {
+        $daily_limit = trim((string) $this->request->getPost('sales_agent_daily_limit'));
+        $quantity_alert = trim((string) $this->request->getPost('sales_agent_quantity_alert'));
+
+        if (preg_match('/^\d{1,6}$/', $daily_limit) !== 1 || (int) $daily_limit < 1 || (int) $daily_limit > 100000) {
+            return $this->response->setJSON(['success' => false, 'message' => lang('Config.sales_agent_daily_limit_invalid')]);
+        }
+
+        if (preg_match('/^\d{1,5}$/', $quantity_alert) !== 1 || (int) $quantity_alert < 1 || (int) $quantity_alert > 10000) {
+            return $this->response->setJSON(['success' => false, 'message' => lang('Config.sales_agent_quantity_alert_invalid')]);
+        }
+
+        $batch_save_data = [
+            'sales_agent_enable'         => $this->request->getPost('sales_agent_enable') != null ? '1' : '0',
+            'sales_agent_daily_limit'    => (string) (int) $daily_limit,
+            'sales_agent_quantity_alert' => (string) (int) $quantity_alert
+        ];
+
+        $success = $this->appconfig->batch_save($batch_save_data);
 
         return $this->response->setJSON(['success' => $success, 'message' => lang('Config.saved_' . ($success ? '' : 'un') . 'successfully')]);
     }

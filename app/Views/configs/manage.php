@@ -48,6 +48,9 @@
         <a data-toggle="tab" href="#presales_tab" title="<?= lang('Config.presales_configuration') ?>"><?= lang('Config.presales') ?></a>
     </li>
     <li role="presentation">
+        <a data-toggle="tab" href="#sales_agent_tab" title="<?= lang('Config.sales_agent_configuration') ?>"><?= lang('Config.sales_agent') ?></a>
+    </li>
+    <li role="presentation">
         <a data-toggle="tab" href="#system_tab" title="<?= lang('Config.system_conf') ?>"><?= lang('Config.system_conf') ?></a>
     </li>
 </ul>
@@ -94,6 +97,9 @@
     </div>
     <div class="tab-pane" id="presales_tab">
         <?= view('configs/presales_config') ?>
+    </div>
+    <div class="tab-pane" id="sales_agent_tab">
+        <?= view('configs/sales_agent_config') ?>
     </div>
     <div class="tab-pane" id="system_tab">
         <?= view('configs/system_config') ?>
