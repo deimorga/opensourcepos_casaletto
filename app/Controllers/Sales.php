@@ -774,10 +774,16 @@ class Sales extends Secure_Controller
             $print_option = PRINT_ALL; // Always include in list of items on invoice // TODO: This variable is never used in the code
 
             if (!empty($kit_item_id)) {
+                // The kit's own item is an id, and travels marked (Item::id_token()): bare, add_item()
+                // reads it as a printed code first and a product whose code was that number came into
+                // the sale instead. add_item() rewrites it into the id it resolved, and that item --
+                // not the kit's id, which is no item's -- is what the stock warning is about.
+                $kit_item_id = Item::id_token($kit_item_id);
+
                 if (!$this->sale_lib->add_item($kit_item_id, $item_location, $quantity, $discount, $discount_type, PRICE_MODE_KIT, $kit_price_option, $kit_print_option, $price)) {
                     $data['error'] = lang('Sales.unable_to_add_item');
                 } else {
-                    $data['warning'] = $this->sale_lib->out_of_stock($item_kit_id, $item_location);
+                    $data['warning'] = $this->sale_lib->out_of_stock((int) $kit_item_id, $item_location);
                 }
             }
 
@@ -2754,8 +2760,10 @@ class Sales extends Secure_Controller
             }
 
             if (!$saved) {
-                // The tab in the database never got the order: neither does the cart on screen.
+                // The tab in the database never got the order: neither does the cart on screen, and
+                // the order is open again to approve (apply() left it claimed, `applying`).
                 $this->sale_lib->set_cart($before);
+                $register->release($order_id);
 
                 return $this->_reload(['error' => lang('Sales_agent.apply_save_failed')]);
             }

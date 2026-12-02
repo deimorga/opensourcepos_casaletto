@@ -304,6 +304,30 @@ final class SalesAgentApplyTest extends CIUnitTestCase
     }
 
     /**
+     * The order went into the account but recording `applied` failed (mark_applied() swallows its
+     * error): the order stays claimed, the panel does not offer it, and approving it again with a
+     * fresh form loads nothing.
+     */
+    public function testWhenRecordingTheApprovalFailsTheOrderIsNeverLoadedTwice(): void
+    {
+        Factories::injectMock('libraries', Sales_agent_register::class, new class () extends Sales_agent_register {
+            public function mark_applied(int $order_id, string $approved_via, ?int $sale_id): void
+            {
+                // As if the UPDATE had failed and been logged.
+            }
+        });
+
+        $order = $this->makeOrder(1, [[$this->itemA, '1', '10.00']]);
+
+        $this->apply($order)->assertSee(esc(lang('Sales_agent.apply_done')));
+        $this->assertSame(Sales_agent_order::STATUS_APPLYING, $this->order($order)['status']);
+        $this->assertNull(model(Sales_agent_order::class, false)->get_open(hash('sha256', self::TOKEN)), 'Not offered again.');
+
+        $this->apply($order)->assertSee(esc(lang('Sales_agent.apply_not_open')));
+        $this->assertSame([$this->itemA => '1'], $this->cartQuantities(), 'Loaded once.');
+    }
+
+    /**
      * Any other way out of the cart (here, cancelling it) forgets the orders waiting for a sale.
      */
     public function testCancellingTheCartForgetsTheOrdersWaitingForASale(): void

@@ -226,4 +226,40 @@ class SalesKitControllerTest extends CIUnitTestCase
         $this->assertEquals('2.0000', bcadd($findLine($panId)['quantity'], '0', 4));
     }
 
+    /**
+     * A kit added from the register brings ITS OWN item even when another product carries that
+     * item's id as its printed code, and the stock warning is that item's.
+     *
+     * postAdd() used to hand add_item() the representative item's bare id -- read as a printed code
+     * first, so the other product came in -- and asked out_of_stock() about the kit's id, which is
+     * no item's id at all.
+     */
+    public function testAKitBringsItsOwnItemAndItsOwnStockWarning(): void
+    {
+        $db    = db_connect();
+        $panId = $this->createItem('TEST-OWN-PAN', 'Pan del combo propio');
+
+        [$kitId, $kitItemId] = $this->createItemKit('TEST-OWN-KIT', 'Combo propio', [
+            ['item_id' => $panId, 'quantity' => '1'],
+        ]);
+
+        // The kit's own item keeps stock and has none left: its warning is due.
+        $db->table('items')->where('item_id', $kitItemId)->update(['stock_type' => HAS_STOCK]);
+        $db->table('item_quantities')->insert(['item_id' => $kitItemId, 'location_id' => 1, 'quantity' => '0']);
+
+        // Another product carries the kit item's id as its printed code.
+        $impostorId = $this->createItem((string) $kitItemId, 'Impostor del combo');
+
+        $response = $this->postReq('sales/add', ['item' => 'KIT ' . $kitId]);
+        $response->assertOK();
+        $response->assertSee(esc(lang('Sales.quantity_less_than_zero')));
+
+        $cart     = $_SESSION['sales_cart'] ?? [];
+        $findLine = fn (int $itemId) => array_values(array_filter($cart, fn ($line) => $line['item_id'] == $itemId))[0] ?? null;
+
+        $this->assertNotNull($findLine($kitItemId), 'The kit\'s own item is in the cart.');
+        $this->assertNull($findLine($impostorId), 'The product carrying its id as a code is not.');
+        $this->assertNotNull($findLine($panId), 'And its ingredient.');
+    }
+
 }
