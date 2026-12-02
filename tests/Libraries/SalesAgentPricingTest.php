@@ -260,7 +260,15 @@ final class SalesAgentPricingTest extends CIUnitTestCase
         $gone    = $this->makeItem('ya no existe', '10.00');
         $this->db->table('item_quantities')->where('item_id', $gone)->delete();
         $this->db->table('items')->where('item_id', $gone)->delete();
-        $brokenKit = $this->makeKit('combo roto', '30.00', [[$first, '1'], [$deleted, '1']], PRICE_OPTION_ALL);
+        // A kit that contains itself after its first ingredient: no till can expand it, so it fails
+        // halfway. (A deleted ingredient no longer does: see the next test.)
+        $brokenKit = $this->makeKit('combo roto', '30.00', [[$first, '1']], PRICE_OPTION_ALL);
+        $this->db->table('item_kit_items')->insert([
+            'item_kit_id'  => $this->kits[array_key_last($this->kits)],
+            'item_id'      => $brokenKit,
+            'quantity'     => '1',
+            'kit_sequence' => 2,
+        ]);
 
         $quote = $this->pricing->quote([], [
             $this->line(11, $first, '1'),
@@ -273,6 +281,22 @@ final class SalesAgentPricingTest extends CIUnitTestCase
 
         $this->assertSame([12, 13, 14, 15], $quote['failed']);
         $this->assertSame('20.0000', $quote['added'], 'Only the two products that went in.');
+    }
+
+    /**
+     * A recipe with a deleted ingredient is still a dish the till charges: the total is quoted, not
+     * refused. Priced on the kit, the ingredients go in at zero.
+     */
+    public function testAKitWithADeletedIngredientIsQuoted(): void
+    {
+        $bread   = $this->makeItem('pan', '10.00');
+        $deleted = $this->makeItem('ingrediente borrado', '4.00', 1);
+        $kitItem = $this->makeKit('receta', '30.00', [[$bread, '1'], [$deleted, '1']], PRICE_OPTION_KIT);
+
+        $quote = $this->pricing->quote([], [$this->line(7, $kitItem, '2')], self::LOCATION, NEW_ENTRY, '0', PERCENT);
+
+        $this->assertSame([], $quote['failed']);
+        $this->assertSame('60.0000', $quote['added']);
     }
 
     // ---------------------------------------------------------------------------------------------

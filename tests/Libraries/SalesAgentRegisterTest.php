@@ -375,6 +375,31 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
     }
 
     /**
+     * A recipe with a deleted ingredient ("Pavo navideño" in Casaletto) is loaded and charged: the
+     * kit and both ingredients. The deleted product itself, asked for on its own, still is not (see
+     * testALineThatCannotGoInLeavesTheCartAsItWas).
+     */
+    public function testAKitWithADeletedIngredientIsLoadedAndCharged(): void
+    {
+        $bread   = $this->makeItem('pan', '10.00');
+        $deleted = $this->makeItem('ingrediente borrado', '4.00');
+        $kitItem = $this->makeKit('pavo', '30.00', [[$bread, '1'], [$deleted, '1']]);
+        $this->db->table('items')->where('item_id', $deleted)->update(['deleted' => 1]);
+        $order = $this->makeOrder([[$kitItem, '1', '30.00']]);
+
+        $result = $this->register->apply($this->saleLib, $order, $this->context());
+
+        $this->assertTrue($result['ok'], $result['error']);
+
+        $quantities = $this->quantities();
+        $this->assertSame(0, bccomp($quantities[$kitItem], '1', 3));
+        $this->assertSame(0, bccomp($quantities[$deleted], '1', 3));
+
+        $kitLine = array_values(array_filter($this->saleLib->get_cart(), static fn (array $line): bool => (int) $line['item_id'] === $kitItem))[0];
+        $this->assertSame(0, bccomp((string) $kitLine['price'], '30.00', 2), 'The dish is charged.');
+    }
+
+    /**
      * The discount handed over -- the one Sales::_effective_discount() answers -- is the one each
      * line gets, as when the cashier types the product.
      */
