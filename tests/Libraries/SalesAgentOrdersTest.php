@@ -39,7 +39,9 @@ final class SalesAgentOrdersTest extends CIUnitTestCase
 
     private const LOCATION = 1;    // The 'stock' location seeded by initial_schema.sql
     private const PREFIX   = 'SAO-TEST ';
-    private const TOKEN    = 'test-sales-agent-orders-token-000000000000000000000000000000000000';
+
+    // The column is CHAR(64): a longer value is cut on the way in and never found again.
+    private const TOKEN = 'de8252a4947146f297a124a36ab4acde12b72db754107593a24d1c341d2a2917';
 
     protected $migrate     = true;
     protected $migrateOnce = true;
@@ -162,7 +164,7 @@ final class SalesAgentOrdersTest extends CIUnitTestCase
             'item_type'             => $type,
             'stock_type'            => $stockType,
             'deleted'               => $deleted,
-            'unit_of_measure'       => $unit,
+            'unit_of_measure'       => $unit ?? 'unit',
         ]);
         $id            = (int) $this->db->insertID();
         $this->items[] = $id;

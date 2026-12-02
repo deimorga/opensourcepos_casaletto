@@ -114,7 +114,7 @@ final class SalesAgentOrdersModelsTest extends CIUnitTestCase
             'item_type'             => $type,
             'stock_type'            => HAS_STOCK,
             'deleted'               => $deleted,
-            'unit_of_measure'       => $unit,
+            'unit_of_measure'       => $unit ?? 'unit',
         ]);
         $id              = (int) $this->db->insertID();
         $this->itemIds[] = $id;
