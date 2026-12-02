@@ -55,6 +55,7 @@ return [
     'controller_bad_audio'     => 'No se pudo leer la grabación. Vuelva a intentarlo o escríbalo.',
     'controller_wrong_mode'    => 'El agente solo arma ventas: cambie la caja a Venta para usarlo.',
     'controller_not_found'     => 'Ya no hay un pedido abierto en esta caja. Dicte o escriba uno nuevo.',
+    'controller_not_open'      => 'El pedido se está cargando o ya no está abierto.',
     'controller_rejected'      => 'No se pudo hacer ese cambio. Revise el pedido.',
     'controller_bad_quantity'  => 'La cantidad no es válida. Escríbala con números, por ejemplo 2 o 0,735.',
 

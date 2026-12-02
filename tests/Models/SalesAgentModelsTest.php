@@ -9,6 +9,7 @@ use App\Models\Sales_agent_order;
 use App\Models\Sales_agent_order_line;
 use CodeIgniter\Test\CIUnitTestCase;
 use CodeIgniter\Test\DatabaseTestTrait;
+use Config\OSPOS;
 
 /**
  * The three tables behind the sales agent: the proposed order, its lines and the log of messages.
@@ -39,6 +40,18 @@ final class SalesAgentModelsTest extends CIUnitTestCase
      */
     private array $createdOrders = [];
 
+    /**
+     * Rows logged outside any of this file's orders (order 0), deleted by id.
+     *
+     * @var list<int>
+     */
+    private array $createdMessages = [];
+
+    /**
+     * @var array<string, string>
+     */
+    private array $configBefore = [];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -49,6 +62,13 @@ final class SalesAgentModelsTest extends CIUnitTestCase
         $this->lines    = model(Sales_agent_order_line::class, false);
         $this->messages = model(Sales_agent_message::class, false);
 
+        // The retention tests write app_config, shared between files: saved whole, put back whole.
+        $this->configBefore = [];
+
+        foreach ($this->db->table('app_config')->get()->getResultArray() as $row) {
+            $this->configBefore[$row['key']] = (string) $row['value'];
+        }
+
         $this->deleteFixtures();
     }
 
@@ -56,7 +76,38 @@ final class SalesAgentModelsTest extends CIUnitTestCase
     {
         $this->deleteFixtures();
 
+        foreach ($this->configBefore as $key => $value) {
+            $this->db->table('app_config')->replace(['key' => $key, 'value' => $value]);
+        }
+
+        $extra = array_diff(array_column($this->db->table('app_config')->get()->getResultArray(), 'key'), array_keys($this->configBefore));
+
+        if ($extra !== []) {
+            $this->db->table('app_config')->whereIn('key', $extra)->delete();
+        }
+
+        $this->db->resetDataCache();
+        config(OSPOS::class)->update_settings();
+
         parent::tearDown();
+    }
+
+    private function setRetention(string $days): void
+    {
+        $this->db->table('app_config')->replace(['key' => 'sales_agent_retention_days', 'value' => $days]);
+        config(OSPOS::class)->update_settings();
+    }
+
+    private function age(int $message_id, int $seconds): void
+    {
+        $this->db->table('sales_agent_messages')
+            ->where('sales_agent_message_id', $message_id)
+            ->update(['created_at' => date('Y-m-d H:i:s', time() - $seconds)]);
+    }
+
+    private function row(int $message_id): ?array
+    {
+        return $this->db->table('sales_agent_messages')->where('sales_agent_message_id', $message_id)->get()->getRowArray();
     }
 
     private function deleteFixtures(): void
@@ -73,7 +124,12 @@ final class SalesAgentModelsTest extends CIUnitTestCase
             $this->db->table('sales_agent_orders')->whereIn('sales_agent_order_id', $ids)->delete();
         }
 
-        $this->createdOrders = [];
+        if ($this->createdMessages !== []) {
+            $this->db->table('sales_agent_messages')->whereIn('sales_agent_message_id', $this->createdMessages)->delete();
+        }
+
+        $this->createdOrders   = [];
+        $this->createdMessages = [];
     }
 
     private function open(string $token = self::TOKEN, ?int $table = null): int
@@ -386,6 +442,180 @@ final class SalesAgentModelsTest extends CIUnitTestCase
 
         $this->assertSame(['m6', 'm7', 'm8'], array_column($rows, 'utterance'));
         $this->assertCount(6, $this->messages->recent($id), 'Six by default.');
+    }
+
+    /**
+     * The controller logs first and calls the providers after: the row is completed in place, and its
+     * seq and date stay its own.
+     */
+    public function testARowIsCompletedInPlace(): void
+    {
+        $id  = $this->open();
+        $row = $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'voice', 'utterance' => '']);
+
+        $this->assertTrue($this->messages->update_message($row, [
+            'utterance'    => 'dos clásicas',
+            'stt_provider' => 'fake',
+            'model'        => 'claude-haiku-5-5',
+            'error'        => str_repeat('e', 400),
+            'seq'          => 99,
+            'created_at'   => '2000-01-01 00:00:00',
+        ]));
+
+        $stored = $this->messages->recent($id)[0];
+        $this->assertSame('dos clásicas', $stored['utterance']);
+        $this->assertSame('fake', $stored['stt_provider']);
+        $this->assertSame('claude-haiku-5-5', $stored['model']);
+        $this->assertSame(255, strlen($stored['error']));
+        $this->assertSame(1, (int) $stored['seq']);
+        $this->assertStringStartsWith(date('Y-m-d'), $stored['created_at']);
+    }
+
+    /**
+     * A row logged before there was an order (0) and moved to the order that was opened takes the next
+     * seq THERE, so the order's conversation still reads in order.
+     */
+    public function testMovingARowToAnOrderGivesItTheNextSeqThere(): void
+    {
+        $id = $this->open();
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'primero']);
+
+        $row                   = $this->messages->log_message(['sales_agent_order_id' => 0, 'channel' => 'text', 'utterance' => 'segundo']);
+        $this->createdMessages = [$row];
+
+        $this->assertTrue($this->messages->update_message($row, ['sales_agent_order_id' => $id]));
+
+        $rows = $this->messages->recent($id);
+        $this->assertSame(['primero', 'segundo'], array_column($rows, 'utterance'));
+        $this->assertSame([1, 2], array_map(static fn (array $r): int => (int) $r['seq'], $rows));
+
+        $this->assertTrue($this->messages->update_message($row, ['sales_agent_order_id' => $id]), 'The same order again changes nothing.');
+        $this->assertSame(2, (int) $this->messages->recent($id)[1]['seq']);
+        $this->assertFalse($this->messages->update_message(2147483000, ['sales_agent_order_id' => $id]), 'No such row.');
+    }
+
+    /**
+     * The message being answered is already logged when the model is called; it is the utterance, not
+     * its own history. Rows without an utterance say nothing to the model.
+     */
+    public function testRecentCanLeaveOutTheMessageBeingAnsweredAndEmptyOnes(): void
+    {
+        $id = $this->open();
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'antes']);
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'voice', 'utterance' => '']);
+        $now = $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'ahora']);
+
+        $this->assertSame(['antes', 'ahora'], array_column($this->messages->recent($id), 'utterance'));
+        $this->assertSame(['antes'], array_column($this->messages->recent($id, 6, $now), 'utterance'));
+    }
+
+    /**
+     * The per-minute limit: this employee's rows in the last $seconds, nobody else's, nothing older.
+     */
+    public function testCountRecentCountsOnlyThisEmployeesLastSeconds(): void
+    {
+        $id       = $this->open();
+        $employee = 2_000_000_001;
+
+        $this->assertSame(0, $this->messages->count_recent_for_employee($employee));
+
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'employee_id' => $employee, 'channel' => 'text', 'utterance' => 'a']);
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'employee_id' => $employee, 'channel' => 'voice', 'utterance' => '']);
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'employee_id' => $employee + 1, 'channel' => 'text', 'utterance' => 'otro']);
+        $old = $this->messages->log_message(['sales_agent_order_id' => $id, 'employee_id' => $employee, 'channel' => 'text', 'utterance' => 'viejo']);
+        $this->db->table('sales_agent_messages')->where('sales_agent_message_id', $old)->update(['created_at' => date('Y-m-d H:i:s', time() - 61)]);
+
+        $this->assertSame(2, $this->messages->count_recent_for_employee($employee, 60));
+        $this->assertSame(3, $this->messages->count_recent_for_employee($employee, 3600));
+    }
+
+    public function testTheEmployeeOfARowIsNeverChangedAfterwards(): void
+    {
+        $id  = $this->open();
+        $row = $this->messages->log_message(['sales_agent_order_id' => $id, 'employee_id' => 5, 'channel' => 'text', 'utterance' => 'a']);
+
+        $this->messages->update_message($row, ['employee_id' => 6, 'model' => 'm']);
+
+        $this->assertSame(5, (int) $this->messages->recent($id)[0]['employee_id']);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Retention (Ley 1581): the log is not kept for ever
+    // ---------------------------------------------------------------------------------------------
+
+    public function testExpiredRowsAreDeletedWhenAMessageIsLogged(): void
+    {
+        $this->setRetention('90');
+        $id = $this->open();
+
+        $expired = $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'domicilio para Carlos, cel 300']);
+        $kept    = $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'reciente']);
+        $this->age($expired, 91 * 86400);
+        $this->age($kept, 89 * 86400);
+
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'nuevo']);
+
+        $this->assertNull($this->row($expired), 'Older than the retention: gone.');
+        $this->assertNotNull($this->row($kept), 'Inside the retention: kept.');
+    }
+
+    public function testTheRetentionIsTheBusinessSetting(): void
+    {
+        $this->setRetention('5');
+        $id = $this->open();
+
+        $expired = $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'a']);
+        $kept    = $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'b']);
+        $this->age($expired, 6 * 86400);
+        $this->age($kept, 4 * 86400);
+
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'c']);
+
+        $this->assertNull($this->row($expired));
+        $this->assertNotNull($this->row($kept));
+    }
+
+    public function testAnUnreadableRetentionIsTheDefault(): void
+    {
+        foreach (['0', '-3', 'siempre', ''] as $value) {
+            $this->setRetention($value);
+            $this->assertSame(Sales_agent_message::DEFAULT_RETENTION_DAYS, $this->messages->retention_days(), "«{$value}»");
+        }
+
+        $this->setRetention('30');
+        $this->assertSame(30, $this->messages->retention_days());
+    }
+
+    /**
+     * One request never deletes more than PURGE_BATCH rows: a backlog is worked off over the next
+     * inserts, oldest first.
+     */
+    public function testThePurgeIsBounded(): void
+    {
+        $this->setRetention('90');
+        $id   = $this->open();
+        $rows = [];
+
+        for ($i = 0; $i < Sales_agent_message::PURGE_BATCH + 3; $i++) {
+            $rows[] = [
+                'sales_agent_order_id' => $id,
+                'seq'                  => $i + 1,
+                'channel'              => 'text',
+                'utterance'            => 'viejo',
+                'created_at'           => date('Y-m-d H:i:s', time() - 100 * 86400 - $i),
+            ];
+        }
+
+        $this->db->table('sales_agent_messages')->insertBatch($rows);
+
+        $this->assertSame(Sales_agent_message::PURGE_BATCH, $this->messages->purge_expired());
+        $this->assertSame(3, $this->db->table('sales_agent_messages')->where('sales_agent_order_id', $id)->countAllResults());
+
+        // The three left are the newest of the old ones: oldest went first.
+        $this->assertSame([1, 2, 3], array_map('intval', array_column($this->db->table('sales_agent_messages')->where('sales_agent_order_id', $id)->orderBy('seq')->get()->getResultArray(), 'seq')));
+
+        $this->assertSame(3, $this->messages->purge_expired());
+        $this->assertSame(0, $this->messages->purge_expired());
     }
 
     public function testCountTodayCountsOnlyTodaysMessages(): void

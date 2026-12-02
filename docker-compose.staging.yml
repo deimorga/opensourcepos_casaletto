@@ -160,6 +160,11 @@ services:
             - SALES_AGENT_MODEL=${SALES_AGENT_MODEL:-claude-haiku-5-5}
             - SALES_AGENT_AI_DRIVER=${SALES_AGENT_AI_DRIVER:-fake}
             - SALES_AGENT_STT_DRIVER=${SALES_AGENT_STT_DRIVER:-fake}
+            # Qué negocios puede usar el agente (la clave y su tope de gasto son de la plataforma): `*`
+            # todos, o nombres de esquema separados por comas; vacío, ninguno. En staging, todos.
+            - SALES_AGENT_TENANTS=${SALES_AGENT_TENANTS:-*}
+            # Techo de la plataforma para el tope diario de cada negocio (mensajes por día).
+            - SALES_AGENT_MAX_DAILY=${SALES_AGENT_MAX_DAILY:-300}
             # Solo con los simulados: retardo de la respuesta (prueba de 20 s de infraestructura) y una
             # transcripción fija (p. ej. «Aprobar», para probar la aprobación por voz).
             - SALES_AGENT_FAKE_DELAY_MS=${SALES_AGENT_FAKE_DELAY_MS:-0}

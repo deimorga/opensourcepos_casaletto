@@ -157,6 +157,13 @@ services:
             - SALES_AGENT_MODEL=${SALES_AGENT_MODEL:-claude-haiku-5-5}
             - SALES_AGENT_AI_DRIVER=${SALES_AGENT_AI_DRIVER:-claude}
             - SALES_AGENT_STT_DRIVER=${SALES_AGENT_STT_DRIVER:-}
+            # Qué negocios puede usar el agente: la clave y su tope de gasto mensual son UNO para toda la
+            # plataforma, y un negocio que lo encienda por su cuenta lo gastaría por todos. Nombres de
+            # esquema separados por comas (`*` = todos, vacío = ninguno). Por defecto solo el piloto,
+            # Casaletto (`ospos`); nunca `*` por defecto: tests/Config/SalesAgentComposeTest.php lo vigila.
+            - SALES_AGENT_TENANTS=${SALES_AGENT_TENANTS:-ospos}
+            # Techo de la plataforma para el tope diario de cada negocio (mensajes por día).
+            - SALES_AGENT_MAX_DAILY=${SALES_AGENT_MAX_DAILY:-300}
         labels:
             - "traefik.enable=true"
             # Router de siempre: SOLO la URL propia de Casaletto (legacy,

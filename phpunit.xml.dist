@@ -70,5 +70,10 @@
         <env name="PLATFORM_DB_USERNAME" value="admin" force="true"/>
         <env name="PLATFORM_DB_PASSWORD" value="pointofsale" force="true"/>
         <env name="PLATFORM_DB_NAME" value="ospos" force="true"/>
+
+        <!-- Agente de ventas: la plataforma lo habilita a todos los negocios en las pruebas, para que
+             la puerta (Sales_agent_gate::is_tenant_allowed) no apague el agente en cada archivo que lo
+             usa. Las pruebas de la lista de negocios la cambian y la devuelven. -->
+        <env name="SALES_AGENT_TENANTS" value="*" force="true"/>
     </php>
 </phpunit>

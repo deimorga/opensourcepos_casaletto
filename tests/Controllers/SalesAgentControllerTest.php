@@ -8,6 +8,7 @@ use App\Controllers\Sales_agent;
 use App\Libraries\Ai_client_exception;
 use App\Libraries\Ai_client_interface;
 use App\Libraries\Sales_agent_gate;
+use App\Libraries\Sales_agent_orders;
 use App\Libraries\Sales_agent_voice;
 use App\Libraries\Speech_to_text_exception;
 use App\Libraries\Speech_to_text_fake;
@@ -15,12 +16,14 @@ use App\Libraries\Speech_to_text_interface;
 use App\Models\Sales_agent_message;
 use App\Models\Sales_agent_order;
 use App\Models\Sales_agent_order_line;
+use ArrayObject;
 use CodeIgniter\Config\Factories;
+use CodeIgniter\Database\BaseConnection;
 use CodeIgniter\HTTP\Files\UploadedFile;
 use CodeIgniter\Test\CIUnitTestCase;
 use CodeIgniter\Test\DatabaseTestTrait;
 use CodeIgniter\Test\FeatureTestTrait;
-use CodeIgniter\Throttle\Throttler;
+use Config\Database;
 use Config\OSPOS;
 use Config\Services;
 use Throwable;
@@ -54,7 +57,7 @@ final class SalesAgentControllerTest extends CIUnitTestCase
 
     private const TOKEN     = 'carril-e-testigo-de-la-sesion-de-prueba';
     private const PRESALE   = 941_500;
-    private const ENV_NAMES = ['ANTHROPIC_API_KEY', 'SALES_AGENT_AI_DRIVER', 'SALES_AGENT_STT_DRIVER', 'SALES_AGENT_FAKE_TRANSCRIPT', 'SALES_AGENT_FAKE_DELAY_MS'];
+    private const ENV_NAMES = ['ANTHROPIC_API_KEY', 'SALES_AGENT_AI_DRIVER', 'SALES_AGENT_STT_DRIVER', 'SALES_AGENT_FAKE_TRANSCRIPT', 'SALES_AGENT_FAKE_DELAY_MS', 'SALES_AGENT_TENANTS', 'SALES_AGENT_MAX_DAILY'];
 
     /**
      * An Ogg page carrying an Opus header: what finfo needs to call it audio/ogg. The voice library's
@@ -129,6 +132,8 @@ final class SalesAgentControllerTest extends CIUnitTestCase
 
         // The simulated driver makes the gate's has_ai() true; the client itself is the double below.
         $this->setEnv('SALES_AGENT_AI_DRIVER', 'fake');
+        // Every business allowed by the platform, unless a test says otherwise.
+        $this->setEnv('SALES_AGENT_TENANTS', '*');
 
         $this->ai = new class () implements Ai_client_interface {
             public int $calls = 0;
@@ -158,8 +163,6 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         };
         Services::injectMock('sales_agent_ai_client', $this->ai);
         Services::resetSingle('sales_agent_speech_to_text');
-        // A bucket on this test's own in-memory cache (CIUnitTestCase mocks the cache in setUp).
-        Services::injectMock('throttler', new Throttler(Services::cache()));
 
         $this->maxMessageId = (int) ($this->db->table('sales_agent_messages')->selectMax('sales_agent_message_id')->get()->getRow()->sales_agent_message_id ?? 0);
         $this->maxOrderId   = (int) ($this->db->table('sales_agent_orders')->selectMax('sales_agent_order_id')->get()->getRow()->sales_agent_order_id ?? 0);
@@ -227,7 +230,6 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         config(OSPOS::class)->update_settings();
         Services::resetSingle('sales_agent_ai_client');
         Services::resetSingle('sales_agent_speech_to_text');
-        Services::resetSingle('throttler');
         Factories::reset('libraries');
 
         parent::tearDown();
@@ -245,6 +247,25 @@ final class SalesAgentControllerTest extends CIUnitTestCase
 
         $this->assertRefused($json, 'disabled', lang('Sales_agent.controller_disabled'));
         $this->assertSame(0, $this->ai->calls);
+    }
+
+    /**
+     * The model key is the platform's: a business the platform did not name is "disabled", whatever its
+     * own switch says, and nothing is spent.
+     */
+    public function testABusinessThePlatformHasNotEnabledAnswersDisabled(): void
+    {
+        foreach (['otro_negocio,tercero', '', null] as $tenants) {
+            $this->setEnv('SALES_AGENT_TENANTS', $tenants);
+
+            $this->assertRefused($this->send('message', ['text' => 'dos hamburguesas']), 'disabled', lang('Sales_agent.controller_disabled'));
+        }
+
+        $this->assertSame(0, $this->ai->calls);
+        $this->assertSame(0, $this->db->table('sales_agent_messages')->where('sales_agent_message_id >', $this->maxMessageId)->countAllResults());
+
+        $this->setEnv('SALES_AGENT_TENANTS', 'otro_negocio,' . db_connect()->getDatabase());
+        $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok'], 'Named, it works.');
     }
 
     public function testWithoutTheAgentPermissionAnswersNoPermission(): void
@@ -371,32 +392,87 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         $this->assertSame(0, $this->ai->calls);
     }
 
+    /**
+     * A business that configured a huge cap still stops at the platform's ceiling.
+     */
+    public function testThePlatformCeilingCapsTheBusinessDailyLimit(): void
+    {
+        model(Sales_agent_message::class, false)->log_message(['sales_agent_order_id' => 0, 'channel' => 'text', 'utterance' => 'uno de hoy']);
+        $this->given(['sales_agent_daily_limit' => '100000']);
+        $this->setEnv('SALES_AGENT_MAX_DAILY', (string) model(Sales_agent_message::class, false)->count_today());
+
+        $json = $this->send('message', ['text' => 'dos hamburguesas']);
+
+        $this->assertRefused($json, 'limit_reached', lang('Sales_agent.controller_limit_reached'));
+        $this->assertSame(0, $this->ai->calls);
+    }
+
+    /**
+     * The per-minute limit is a count of this employee's rows in the last 60 seconds: no cache that
+     * could fall back to `dummy` and let everything through.
+     */
     public function testTheMinuteLimitStopsTheMessageBeforeTheModel(): void
     {
-        $throttler = Services::throttler();
-
-        for ($i = 0; $i < Sales_agent::THROTTLE_CAPACITY; $i++) {
-            $throttler->check(Sales_agent::throttle_key(1), Sales_agent::THROTTLE_CAPACITY, Sales_agent::THROTTLE_SECONDS);
-        }
+        $this->logRows(1, Sales_agent::MAX_PER_MINUTE, 0);
 
         $json = $this->send('message', ['text' => 'dos hamburguesas']);
 
         $this->assertRefused($json, 'throttled', lang('Sales_agent.controller_throttled'));
         $this->assertSame(0, $this->ai->calls);
+        $this->assertSame(Sales_agent::MAX_PER_MINUTE, $this->newMessages(), 'A refused message is not logged.');
+    }
+
+    public function testOneUnderTheMinuteLimitStillGoesThrough(): void
+    {
+        $this->logRows(1, Sales_agent::MAX_PER_MINUTE - 1, 0);
+
+        $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok']);
+        $this->assertSame(1, $this->ai->calls);
     }
 
     /**
-     * The cache has an empty prefix and is shared by every business on the server, where employee ids
-     * repeat: the bucket must be this employee's in THIS business.
+     * Older than a minute, or another employee's: neither counts against this seller's minute.
      */
-    public function testTheThrottleKeyCarriesTheBusinessAndTheEmployee(): void
+    public function testTheMinuteLimitIsThisEmployeesLastMinute(): void
     {
-        $key = Sales_agent::throttle_key(7);
+        $this->logRows(1, Sales_agent::MAX_PER_MINUTE, Sales_agent::MINUTE_SECONDS + 5);
+        $this->logRows(2, Sales_agent::MAX_PER_MINUTE, 0);
 
-        $this->assertStringContainsString(substr(hash('sha256', (string) db_connect()->getDatabase()), 0, 16), $key);
-        $this->assertStringEndsWith('_7', $key);
-        $this->assertNotSame($key, Sales_agent::throttle_key(8));
-        $this->assertDoesNotMatchRegularExpression('/[{}()\/\\\\@:]/', $key, 'The cache refuses these characters in a key.');
+        $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok']);
+        $this->assertSame(1, (int) $this->lastMessage()['employee_id'], 'The row says who sent it.');
+    }
+
+    /**
+     * Ley 1581: a message logged trims what is older than the business's retention, with no cron.
+     */
+    public function testAMessageTrimsTheLogPastItsRetention(): void
+    {
+        $this->given(['sales_agent_retention_days' => '90']);
+        $this->logRows(3, 2, 91 * 86400);
+        $this->logRows(3, 1, 89 * 86400);
+
+        $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok']);
+
+        $left = $this->db->table('sales_agent_messages')
+            ->where('sales_agent_message_id >', $this->maxMessageId)
+            ->where('employee_id', 3)
+            ->countAllResults();
+        $this->assertSame(1, $left, 'The two rows past 90 days are gone; the one inside is kept.');
+    }
+
+    /**
+     * Every message, typed or said, is counted for the employee who sent it.
+     */
+    public function testTheMinuteLimitCountsVoiceToo(): void
+    {
+        $this->logRows(1, Sales_agent::MAX_PER_MINUTE - 1, 0);
+        $this->trustUploads();
+        $this->upload(self::OGG_HEADER);
+        $this->stt('   ');
+        $this->send('message');
+
+        $this->assertRefused($this->send('message', ['text' => 'dos hamburguesas']), 'throttled');
+        $this->assertSame(0, $this->ai->calls);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -438,6 +514,7 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         $this->assertRefused($this->send('message'), 'unavailable', lang('Sales_agent.controller_unavailable'));
         $this->assertFileDoesNotExist($path);
         $this->assertSame(0, $this->ai->calls);
+        $this->assertSame(0, $this->newMessages(), 'Nothing was called, so nothing is logged.');
     }
 
     public function testAnEmptyTranscriptAnswersEmptyAndTheRecordingIsGone(): void
@@ -457,6 +534,72 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         $this->assertIsArray($stt->calls[0]['hints']);
         $this->assertFileDoesNotExist($path, 'The audio is never kept.');
         $this->assertSame(0, $this->ai->calls);
+
+        // The provider was paid for an empty transcript: it is logged, and counts against the limits.
+        $row = $this->lastMessage();
+        $this->assertSame('voice', $row['channel']);
+        $this->assertSame('', $row['utterance']);
+        $this->assertSame('doble', $row['stt_provider']);
+        $this->assertNull($row['model_output']);
+    }
+
+    /**
+     * A transcript is held to the same length as a typed text: a long dictation never reaches the model.
+     */
+    public function testATranscriptLongerThanTheLimitIsRefusedButLogged(): void
+    {
+        $this->trustUploads();
+        $this->upload(self::OGG_HEADER);
+        $this->stt(str_repeat('á', Sales_agent::MAX_TEXT_CHARS + 1));
+
+        $json = $this->send('message');
+
+        $this->assertRefused($json, 'too_long', lang('Sales_agent.controller_too_long'));
+        $this->assertSame(0, $this->ai->calls);
+
+        $row = $this->lastMessage();
+        $this->assertSame('voice', $row['channel']);
+        $this->assertSame('too_long', $row['error']);
+        $this->assertSame(Sales_agent::MAX_TEXT_CHARS + 1, mb_strlen((string) $row['utterance']));
+    }
+
+    public function testATranscriptOfExactlyTheLimitGoesToTheModel(): void
+    {
+        $this->trustUploads();
+        $this->upload(self::OGG_HEADER);
+        $this->stt(str_repeat('á', Sales_agent::MAX_TEXT_CHARS));
+
+        $this->assertTrue($this->send('message')['ok']);
+        $this->assertSame(1, $this->ai->calls);
+    }
+
+    /**
+     * The row is written BEFORE the transcription is asked for: a call that dies half way is still
+     * counted, and the daily cap counts it while it is in flight.
+     */
+    public function testTheRowIsWrittenBeforeSpeechToTextIsCalled(): void
+    {
+        $this->trustUploads();
+        $this->upload(self::OGG_HEADER);
+        $seen   = new ArrayObject();
+        $before = model(Sales_agent_message::class, false)->count_today();
+
+        Services::injectMock('sales_agent_speech_to_text', new class ($seen) implements Speech_to_text_interface {
+            public function __construct(private readonly ArrayObject $seen)
+            {
+            }
+
+            public function transcribe(string $audio_path, string $mime, string $language, array $hints): array
+            {
+                $this->seen['count_today'] = model(Sales_agent_message::class, false)->count_today();
+
+                return ['text' => '', 'provider' => 'doble', 'ms' => 1];
+            }
+        });
+
+        $this->send('message');
+
+        $this->assertSame($before + 1, $seen['count_today'] ?? null);
     }
 
     /**
@@ -595,6 +738,142 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         $this->assertRefused($this->send('message', ['text' => 'dos hamburguesas']), 'unavailable');
         $this->assertSame(0, $this->db->table('sales_agent_orders')->where('sales_agent_order_id >', $this->maxOrderId)->countAllResults());
         $this->assertSame(0, (int) $this->lastMessage()['sales_agent_order_id']);
+    }
+
+    /**
+     * The row is written BEFORE the model is called, so the limits count a call in flight; once the
+     * model answered, the same row is filed under the order it opened and completed.
+     */
+    public function testTheRowIsWrittenBeforeTheModelIsCalledAndCompletedAfter(): void
+    {
+        $seen   = new ArrayObject();
+        $before = model(Sales_agent_message::class, false)->count_today();
+
+        Services::injectMock('sales_agent_ai_client', new class ($seen) implements Ai_client_interface {
+            public function __construct(private readonly ArrayObject $seen)
+            {
+            }
+
+            public function complete(array $system, string $user, array $schema): array
+            {
+                $this->seen['count_today'] = model(Sales_agent_message::class, false)->count_today();
+
+                return ['data' => ['operations' => [], 'message' => ''], 'stop_reason' => 'end_turn', 'model' => 'doble', 'input_tokens' => 1, 'cached_tokens' => 0, 'output_tokens' => 1, 'ms' => 1];
+            }
+        });
+
+        $json = $this->send('message', ['text' => 'dos hamburguesas']);
+
+        $this->assertTrue($json['ok']);
+        $this->assertSame($before + 1, $seen['count_today'] ?? null, 'The message counted while the model was answering.');
+        $this->assertSame(1, $this->newMessages(), 'One row, completed: not a second one.');
+
+        $row = $this->lastMessage();
+        $this->assertSame((int) $json['state']['order_id'], (int) $row['sales_agent_order_id'], 'Filed under the order it opened.');
+        $this->assertSame(1, (int) $row['seq'], 'First of its order.');
+        $this->assertSame('doble', $row['model']);
+    }
+
+    /**
+     * The message being answered is already in the table when the model is called: it goes as the
+     * utterance, never also as its own history.
+     */
+    public function testTheMessageBeingAnsweredIsNotItsOwnHistory(): void
+    {
+        $this->openOrderWithABurger();
+
+        $this->send('message', ['text' => 'y nada más carril E']);
+
+        $this->assertSame(1, substr_count($this->ai->users[1], 'y nada más carril E'));
+        $this->assertStringContainsString('una hamburguesa', $this->ai->users[1]);
+    }
+
+    /**
+     * A spoken command reached the speech to text provider: it is logged, under the order it acts on,
+     * and under none when there is no order.
+     */
+    public function testAVoiceCommandIsLoggedWithOrWithoutAnOrder(): void
+    {
+        $this->speak('cancelar');
+        $json = $this->send('message');
+
+        $this->assertTrue($json['ok']);
+        $this->assertSame('cancel', $json['command']);
+        $row = $this->lastMessage();
+        $this->assertSame('cancelar', $row['utterance']);
+        $this->assertSame(0, (int) $row['sales_agent_order_id']);
+
+        // The next message is typed: the recording is no longer in the request.
+        service('superglobals')->setFilesArray([]);
+        $order_id = $this->openOrderWithABurger();
+        $this->speak('¡Aprobar!');
+        $this->send('message');
+
+        $row = $this->lastMessage();
+        $this->assertSame('voice', $row['channel']);
+        $this->assertSame($order_id, (int) $row['sales_agent_order_id']);
+        $this->assertSame(1, $this->ai->calls, 'Only the message that built the order reached the model.');
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // One message in flight per seller
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * With the session closed, nothing else stops one seller's parallel requests from all passing the
+     * limits before any of them is counted: while one message is in flight, the next is `throttled`.
+     * The other request is played by a second database connection holding the same lock.
+     */
+    public function testASecondMessageWhileOneIsInFlightIsThrottled(): void
+    {
+        $other = $this->holdLock(1);
+
+        try {
+            $json = $this->send('message', ['text' => 'dos hamburguesas']);
+        } finally {
+            $this->releaseLock($other, 1);
+        }
+
+        $this->assertRefused($json, 'throttled', lang('Sales_agent.controller_throttled'));
+        $this->assertSame(0, $this->ai->calls);
+        $this->assertSame(0, $this->newMessages());
+
+        $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok'], 'Released, it goes through.');
+    }
+
+    /**
+     * The lock is one seller's in one business: another employee, or the same id in another business,
+     * is not held up.
+     */
+    public function testTheLockIsThisEmployeesInThisBusiness(): void
+    {
+        $name = Sales_agent::lock_name(7);
+
+        $this->assertStringContainsString(substr(hash('sha256', (string) db_connect()->getDatabase()), 0, 16), $name);
+        $this->assertStringEndsWith('_7', $name);
+        $this->assertNotSame($name, Sales_agent::lock_name(8));
+        $this->assertLessThanOrEqual(64, strlen(Sales_agent::lock_name(2_147_483_647)), 'MySQL refuses longer lock names.');
+
+        $other = $this->holdLock(2);
+
+        try {
+            $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok'], 'Employee 2 does not hold up employee 1.');
+        } finally {
+            $this->releaseLock($other, 2);
+        }
+    }
+
+    public function testTheLockIsReleasedAfterASuccessAndAfterAFailure(): void
+    {
+        $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok']);
+        $this->assertLockIsFree(1);
+
+        $this->ai->queue[] = new Ai_client_exception('sin red');
+        $this->assertRefused($this->send('message', ['text' => 'dos hamburguesas']), 'unavailable');
+        $this->assertLockIsFree(1);
+
+        $this->assertRefused($this->send('message', ['text' => '']), 'empty');
+        $this->assertLockIsFree(1);
     }
 
     public function testARecordingIsTranscribedAndInterpreted(): void
@@ -757,6 +1036,58 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         }
 
         $this->assertSame($before, $this->lines($order_id));
+    }
+
+    /**
+     * A product sold by the unit cannot take a fraction: the order refuses it with `bad_quantity`, and
+     * the seller is told the quantity is not valid, not just "rejected".
+     */
+    public function testAFractionOfAProductSoldByTheUnitIsABadQuantity(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+        $before   = $this->lines($order_id);
+
+        $json = $this->send('edit', ['line_id' => (string) $before[0]['sales_agent_order_line_id'], 'quantity' => '1,5']);
+
+        $this->assertRefused($json, 'bad_quantity', lang('Sales_agent.controller_bad_quantity'));
+        $this->assertNotNull($json['state'], 'The order comes back so the panel can redraw it.');
+        $this->assertSame($before, $this->lines($order_id));
+    }
+
+    /**
+     * The seller approved between the panel's read and this edit: the order is being loaded
+     * (`applying`) and the edit is refused as `not_open`, with its own words.
+     */
+    public function testAnEditWhileTheOrderIsBeingLoadedIsNotOpen(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+        $before   = $this->lines($order_id);
+        $this->approveJustBeforeWriting();
+
+        $json = $this->send('edit', ['line_id' => (string) $before[0]['sales_agent_order_line_id'], 'quantity' => '3']);
+
+        $this->assertRefused($json, 'not_open', lang('Sales_agent.controller_not_open'));
+        $this->assertSame($before, $this->lines($order_id));
+        $this->assertSame(Sales_agent_order::STATUS_APPLYING, $this->db->table('sales_agent_orders')->where('sales_agent_order_id', $order_id)->get()->getRow()->status);
+    }
+
+    /**
+     * Same race for a dictated message: the model's lines are all thrown away (`not_open`), and the
+     * message says so in the same words, not the model's.
+     */
+    public function testAMessageWhileTheOrderIsBeingLoadedSaysSo(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+        $before   = $this->lines($order_id);
+        $burger   = (int) $before[0]['item_id'];
+        $this->approveJustBeforeWriting();
+        $this->ai->queue[] = ['operations' => [['op' => 'add', 'item_id' => $burger, 'quantity' => '2', 'heard' => 'dos más']], 'message' => 'Listo, agregué dos.'];
+
+        $json = $this->send('message', ['text' => 'dos hamburguesas más']);
+
+        $this->assertSame(lang('Sales_agent.controller_not_open'), $json['message']);
+        $this->assertSame($before, $this->lines($order_id));
+        $this->assertStringContainsString('not_open', (string) $this->lastMessage()['rejected_ops']);
     }
 
     public function testCancelClosesTheOrder(): void
@@ -1009,6 +1340,93 @@ final class SalesAgentControllerTest extends CIUnitTestCase
     private function lines(int $order_id): array
     {
         return $this->db->table('sales_agent_order_lines')->where('sales_agent_order_id', $order_id)->orderBy('sales_agent_order_line_id')->get()->getResultArray();
+    }
+
+    /**
+     * $count rows of $employee_id, $seconds_ago old, outside any order. Deleted in tearDown (id above
+     * what existed at setUp).
+     */
+    private function logRows(int $employee_id, int $count, int $seconds_ago): void
+    {
+        $rows = [];
+
+        for ($i = 0; $i < $count; $i++) {
+            $rows[] = [
+                'sales_agent_order_id' => 0,
+                'employee_id'          => $employee_id,
+                'seq'                  => 1,
+                'channel'              => 'text',
+                'utterance'            => 'fila de prueba',
+                'created_at'           => date('Y-m-d H:i:s', time() - $seconds_ago),
+            ];
+        }
+
+        $this->db->table('sales_agent_messages')->insertBatch($rows);
+    }
+
+    /**
+     * The approval wins the race: the order turns `applying` right after the controller found it open,
+     * just before the change is written. The real Sales_agent_orders does the rest.
+     */
+    private function approveJustBeforeWriting(): void
+    {
+        Factories::injectMock('libraries', Sales_agent_orders::class, new class () extends Sales_agent_orders {
+            public function set_line_quantity(int $order_id, int $line_id, string $quantity): bool
+            {
+                $this->to_applying($order_id);
+
+                return parent::set_line_quantity($order_id, $line_id, $quantity);
+            }
+
+            public function apply_operations(int $order_id, array $operations): array
+            {
+                $this->to_applying($order_id);
+
+                return parent::apply_operations($order_id, $operations);
+            }
+
+            private function to_applying(int $order_id): void
+            {
+                db_connect()->table('sales_agent_orders')
+                    ->where('sales_agent_order_id', $order_id)
+                    ->update(['status' => Sales_agent_order::STATUS_APPLYING]);
+            }
+        });
+    }
+
+    private function newMessages(): int
+    {
+        return $this->db->table('sales_agent_messages')->where('sales_agent_message_id >', $this->maxMessageId)->countAllResults();
+    }
+
+    /**
+     * Another request of the same seller, played by a second connection that takes the lock.
+     */
+    private function holdLock(int $employee_id): BaseConnection
+    {
+        $other = Database::connect(null, false);
+        $row   = $other->query('SELECT GET_LOCK(?, 0) AS acquired', [Sales_agent::lock_name($employee_id)])->getRow();
+        $this->assertSame(1, (int) $row->acquired);
+
+        return $other;
+    }
+
+    private function releaseLock(BaseConnection $other, int $employee_id): void
+    {
+        $other->query('SELECT RELEASE_LOCK(?)', [Sales_agent::lock_name($employee_id)]);
+        $other->close();
+    }
+
+    private function assertLockIsFree(int $employee_id): void
+    {
+        $other = Database::connect(null, false);
+
+        try {
+            $free = (int) $other->query('SELECT IS_FREE_LOCK(?) AS free', [Sales_agent::lock_name($employee_id)])->getRow()->free;
+            $this->assertSame(1, $free, 'The lock was released.');
+        } finally {
+            $other->close();
+        }
     }
 
     /**

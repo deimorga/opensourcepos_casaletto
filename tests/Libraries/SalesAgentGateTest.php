@@ -31,7 +31,7 @@ final class SalesAgentGateTest extends CIUnitTestCase
 {
     use DatabaseTestTrait;
 
-    private const ENV_NAMES = ['ANTHROPIC_API_KEY', 'SALES_AGENT_AI_DRIVER', 'SALES_AGENT_STT_DRIVER'];
+    private const ENV_NAMES = ['ANTHROPIC_API_KEY', 'SALES_AGENT_AI_DRIVER', 'SALES_AGENT_STT_DRIVER', 'SALES_AGENT_TENANTS', 'SALES_AGENT_MAX_DAILY'];
 
     protected $migrate     = true;
     protected $migrateOnce = true;
@@ -77,6 +77,12 @@ final class SalesAgentGateTest extends CIUnitTestCase
             ];
             $this->setEnv($name, null);
         }
+
+        // Every business allowed by the platform, unless a test says otherwise.
+        $this->setEnv('SALES_AGENT_TENANTS', '*');
+
+        // has_voice() asks the shared service: none left over from another file.
+        Services::resetSingle('sales_agent_speech_to_text');
 
         // CodeIgniter's MockSession over an ArrayHandler: nothing touches PHP's real session.
         $sessionConfig = config('Session');
@@ -152,6 +158,85 @@ final class SalesAgentGateTest extends CIUnitTestCase
     }
 
     // ---------------------------------------------------------------------------------------------
+    // The platform's allow-list and ceiling
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * The model key is the platform's: unset or empty is NOBODY, whatever the business's own switch.
+     */
+    public function testWithoutTheAllowListNoBusinessIsAllowed(): void
+    {
+        foreach ([null, '', '   ', ' , '] as $value) {
+            $this->setEnv('SALES_AGENT_TENANTS', $value);
+            $gate = $this->readyGateWithGrants();
+
+            $this->assertFalse($gate->is_tenant_allowed(), var_export($value, true));
+            $this->assertSame('disabled', $gate->status(1), var_export($value, true));
+        }
+    }
+
+    public function testTheStarAllowsEveryBusiness(): void
+    {
+        $this->setEnv('SALES_AGENT_TENANTS', '*');
+
+        $this->assertTrue((new Sales_agent_gate())->is_tenant_allowed());
+        $this->assertSame('ready', $this->readyGateWithGrants()->status(1));
+    }
+
+    public function testAListAllowsOnlyTheSchemasItNames(): void
+    {
+        $schema = (string) db_connect()->getDatabase();
+
+        $this->setEnv('SALES_AGENT_TENANTS', "otro_negocio, {$schema} ,tercero");
+        $this->assertTrue((new Sales_agent_gate())->is_tenant_allowed());
+        $this->assertSame('ready', $this->readyGateWithGrants()->status(1));
+
+        $this->setEnv('SALES_AGENT_TENANTS', 'otro_negocio,tercero');
+        $this->assertFalse((new Sales_agent_gate())->is_tenant_allowed());
+        $this->assertSame('disabled', $this->readyGateWithGrants()->status(1));
+
+        // A prefix, or the name in another case, is not the schema.
+        $this->setEnv('SALES_AGENT_TENANTS', substr($schema, 0, -1) . ',' . strtoupper($schema));
+        $this->assertFalse((new Sales_agent_gate())->is_tenant_allowed());
+    }
+
+    /**
+     * The platform's "no" comes first: an allowed business that switched it off is "disabled" too, and
+     * a business left out is "disabled" even with everything else in place.
+     */
+    public function testNotAllowedIsDisabledBeforeAnythingElse(): void
+    {
+        $this->setEnv('SALES_AGENT_TENANTS', 'otro_negocio');
+
+        $this->assertSame('disabled', $this->gate(enabled: true, ai: false, tables: false)->status(1));
+    }
+
+    public function testTheCeilingDefaultsTo300AndReadsTheEnvironment(): void
+    {
+        $this->assertSame(300, (new Sales_agent_gate())->daily_ceiling());
+
+        $this->setEnv('SALES_AGENT_MAX_DAILY', '50');
+        $this->assertSame(50, (new Sales_agent_gate())->daily_ceiling());
+
+        foreach (['0', '-5', 'mucho', '1.5', ''] as $value) {
+            $this->setEnv('SALES_AGENT_MAX_DAILY', $value);
+            $this->assertSame(Sales_agent_gate::DEFAULT_MAX_DAILY, (new Sales_agent_gate())->daily_ceiling(), "«{$value}»");
+        }
+    }
+
+    public function testTheDailyLimitIsTheConfiguredOneNeverAboveTheCeiling(): void
+    {
+        $this->setConfig('sales_agent_daily_limit', '100000');
+        $this->assertSame(300, (new Sales_agent_gate())->daily_limit(), 'A business cannot go above the platform.');
+
+        $this->setConfig('sales_agent_daily_limit', '40');
+        $this->assertSame(40, (new Sales_agent_gate())->daily_limit());
+
+        $this->setEnv('SALES_AGENT_MAX_DAILY', '25');
+        $this->assertSame(25, (new Sales_agent_gate())->daily_limit());
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // The model and the voice
     // ---------------------------------------------------------------------------------------------
 
@@ -181,6 +266,35 @@ final class SalesAgentGateTest extends CIUnitTestCase
         $this->assertFalse((new Sales_agent_gate())->has_voice());
 
         $this->setEnv('SALES_AGENT_STT_DRIVER', 'fake');
+        Services::resetSingle('sales_agent_speech_to_text');
+        $this->assertSame(class_exists('App\Libraries\Speech_to_text_fake'), (new Sales_agent_gate())->has_voice());
+    }
+
+    /**
+     * A driver name this install does not know gives no service: no microphone, rather than one that
+     * only ever answers "unavailable".
+     */
+    public function testVoiceIsOffForADriverTheServiceDoesNotKnow(): void
+    {
+        $this->setEnv('SALES_AGENT_STT_DRIVER', 'some-provider-nobody-wrote');
+        Services::resetSingle('sales_agent_speech_to_text');
+
+        $this->assertFalse((new Sales_agent_gate())->has_voice());
+    }
+
+    /**
+     * Whatever the service gives is what counts: an injected provider means voice, whatever the
+     * environment says.
+     */
+    public function testVoiceFollowsTheServiceTheControllerUses(): void
+    {
+        Services::injectMock('sales_agent_speech_to_text', new class () implements Speech_to_text_interface {
+            public function transcribe(string $audio_path, string $mime, string $language, array $hints): array
+            {
+                return ['text' => '', 'provider' => 'doble', 'ms' => 0];
+            }
+        });
+
         $this->assertTrue((new Sales_agent_gate())->has_voice());
     }
 
@@ -426,15 +540,31 @@ final class SalesAgentGateTest extends CIUnitTestCase
         return $this->gate(enabled: true, ai: true, tables: true);
     }
 
+    /**
+     * Everything in place but the platform's allow-list, which is the environment's.
+     */
+    private function readyGateWithGrants(): Sales_agent_gate
+    {
+        $this->grant('sales');
+        $this->grant('sales_agent');
+
+        return $this->readyGate();
+    }
+
     private function switchTo(string $value): void
     {
-        $this->db->table('app_config')->replace(['key' => 'sales_agent_enable', 'value' => $value]);
+        $this->setConfig('sales_agent_enable', $value);
+    }
+
+    private function setConfig(string $key, string $value): void
+    {
+        $this->db->table('app_config')->replace(['key' => $key, 'value' => $value]);
         config(OSPOS::class)->update_settings();
     }
 
     private function grant(string $permission_id): void
     {
-        $this->db->table('grants')->insert(['permission_id' => $permission_id, 'person_id' => 1, 'menu_group' => '--']);
+        $this->db->table('grants')->replace(['permission_id' => $permission_id, 'person_id' => 1, 'menu_group' => '--']);
     }
 
     private function revoke(string $permission_id): void

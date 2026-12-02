@@ -36,6 +36,28 @@ final class SalesAgentComposeTest extends CIUnitTestCase
         $this->assertStringContainsString('SALES_AGENT_STT_DRIVER=${SALES_AGENT_STT_DRIVER:-fake}', $compose);
     }
 
+    /**
+     * The model key and its monthly spend cap are one for the whole platform. Production names the
+     * businesses that may use it -- by default only the pilot -- and never defaults to every business;
+     * it also declares the platform's ceiling on the daily limit.
+     */
+    public function testProductionNeverDefaultsToEveryBusiness(): void
+    {
+        $compose = $this->read('docker-compose.prod.yml');
+
+        $this->assertStringContainsString('SALES_AGENT_TENANTS=${SALES_AGENT_TENANTS:-ospos}', $compose);
+        $this->assertDoesNotMatchRegularExpression('/SALES_AGENT_TENANTS=[^\n]*\*/', $compose);
+        $this->assertStringContainsString('SALES_AGENT_MAX_DAILY=${SALES_AGENT_MAX_DAILY:-300}', $compose);
+    }
+
+    public function testStagingAllowsEveryBusiness(): void
+    {
+        $compose = $this->read('docker-compose.staging.yml');
+
+        $this->assertStringContainsString('SALES_AGENT_TENANTS=${SALES_AGENT_TENANTS:-*}', $compose);
+        $this->assertStringContainsString('SALES_AGENT_MAX_DAILY=${SALES_AGENT_MAX_DAILY:-', $compose);
+    }
+
     public function testNoComposeFileCarriesAKey(): void
     {
         foreach (['docker-compose.prod.yml', 'docker-compose.staging.yml'] as $file) {
