@@ -48,7 +48,7 @@ final class SalesAgentInterpreterTest extends CIUnitTestCase
 
     public function testThePromptHasTwoSystemBlocksAndOnlyTheMenuIsCached(): void
     {
-        $id     = $this->seed('Hamburguesa clásica', ['unit_of_measure' => null, 'item_number' => self::PREFIX . 'H1']);
+        $id     = $this->seed('Hamburguesa clásica', ['item_number' => self::PREFIX . 'H1']);
         $weight = $this->seed('Queso|campesino', ['unit_of_measure' => 'kg', 'unit_price' => '20000.00', 'item_number' => null]);
         $double = $this->double($this->answer(['operations' => [], 'message' => '']));
 
@@ -61,7 +61,7 @@ final class SalesAgentInterpreterTest extends CIUnitTestCase
         $this->assertTrue($system[1]['cache']);
         $this->assertSame(Sales_agent_interpreter::instructions(), $system[0]['text']);
         $this->assertStringContainsString(Sales_agent_interpreter::MENU_HEADER, $system[1]['text']);
-        $this->assertStringContainsString("\n{$id}|" . self::PREFIX . 'Hamburguesa clásica|Comidas|18000.00||' . self::PREFIX . "H1\n", $system[1]['text'] . "\n");
+        $this->assertStringContainsString("\n{$id}|" . self::PREFIX . 'Hamburguesa clásica|Comidas|18000.00|unit|' . self::PREFIX . "H1\n", $system[1]['text'] . "\n");
         // A separator inside a name cannot add a field.
         $this->assertStringContainsString("\n{$weight}|" . self::PREFIX . 'Queso/campesino|Comidas|20000.00|kg|', $system[1]['text'] . "\n");
         $this->assertSame(Sales_agent_interpreter::schema(), $schema);
