@@ -2,6 +2,7 @@
 
 > **Estado (2026-09-24, 21:10):** corrección de datos aplicada en Casaletto, y protección contra el
 > borrado y registro de quién borra **en producción** en los tres negocios.
+> **2026-12-02:** se encontró otro defecto con los ingredientes de los combos (§6), en corrección.
 >
 > Documento hermano: `docs/Tecnico/articulos-e-ingredientes.md`.
 
@@ -66,3 +67,18 @@ Artículos → el artículo → detalle de inventario, como una fila «Artículo
 
 Para cambiar el nombre, el precio o la presentación de un producto, **editar el artículo**, no borrarlo
 y crear otro. Así conserva su código, su historial y las recetas que lo usan.
+
+## 6. Ingredientes que entraban por código (encontrado el 2026-12-02)
+
+Al vender un combo, la caja agrega cada ingrediente para descontarlo del inventario. Lo buscaba
+**primero por su código impreso** y después por su número interno. Si el número interno de un
+ingrediente coincidía con el código impreso de otro producto, el sistema descontaba ese otro
+producto.
+
+- Afecta a cualquier venta de un combo, no solo a las del agente de ventas.
+- En Casaletto es improbable: los códigos importados llevan letras («C10143»). En un negocio con
+  códigos cortos solo de números sí puede pasar.
+- No se ha medido si ocurrió alguna vez en producción.
+- Se corrige junto con el agente de ventas: el ingrediente entra siempre por su número interno. Hasta
+  entonces, la caja sigue funcionando como siempre.
+

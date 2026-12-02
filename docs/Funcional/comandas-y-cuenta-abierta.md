@@ -175,6 +175,12 @@ Cobrar la cuenta cierra la comanda. Cancelar la cuenta en la caja cancela la com
 comanda desde el celular quita la cuenta de la caja, aunque el cajero la tuviera abierta en ese
 momento.
 
+**Corrección encontrada el 2026-12-02** (llega a producción junto con el agente de ventas): cuando
+el número interno de un plato coincidía con el código impreso de otro producto, la caja podía
+cargar el otro producto al jalar la comanda. Ahora el plato entra siempre por su número interno. Y
+un combo que no se pueda cargar completo ya no queda a medias en la cuenta: entra entero o no entra,
+y el cajero lo ve como plato sin cargar.
+
 ### 4.9 El mesero toma el pedido desde su celular, por el navegador
 
 No va a haber aplicación móvil. **La pantalla de comanda se construye responsive**, y con eso el

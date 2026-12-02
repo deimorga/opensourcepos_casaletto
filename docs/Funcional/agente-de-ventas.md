@@ -155,6 +155,11 @@ Un pedido propuesto que nadie toca en 30 minutos se descarta solo.
   del permiso de Ventas que ya tiene. Sin él no ve el panel.
 - El agente actúa **como ese empleado**: no puede hacer nada que él no pueda. En el piloto no cambia
   precios ni da descuentos, tenga o no el empleado esos permisos.
+- **Nace apagado en todos los negocios** y el permiso no se le da a nadie automáticamente: lo
+  enciende y lo asigna el administrador a mano.
+- Valores con que llega, que se pueden ajustar: un **tope de 300 mensajes al día por negocio** (al
+  llegar, el panel lo dice y la caja sigue igual), y **una cantidad de más de 20 unidades** en una
+  línea se resalta en el pedido propuesto para que el vendedor la mire dos veces.
 
 ### 3.10 Lo que queda registrado
 
@@ -209,6 +214,11 @@ entra nada.
    inteligencia artificial y el de voz a texto cobran por uso; órdenes de magnitud en el documento
    técnico §11). ¿El interruptor lo maneja cada negocio, o solo Micronuba desde la plataforma? Se
    propone un tope diario de uso por negocio en cualquier caso.
+
+   Acordado con infraestructura el 2026-12-02: una clave del servicio para staging y otra para
+   producción (se puede anular una sin tocar la otra), y en la consola de Anthropic un espacio de
+   trabajo propio con **tope de gasto mensual y aviso de consumo**, que es la vigilancia del costo
+   durante el piloto.
 2. **Con qué proveedor de voz a texto.** Hay varios buenos y baratos; cuál entiende mejor los
    nombres de la carta de Casaletto, con el ruido del local, **solo se sabe probando**. Antes de
    salir al piloto se hace una prueba corta con frases grabadas en el local (§7, Entrega 3), pasando
@@ -220,6 +230,10 @@ entra nada.
    posible es pequeño. Cuando el agente cobre, conviene volver a pensarlo.
 4. **Avisar al personal.** La voz de un empleado es un dato personal. El audio no se guarda, pero sí
    sale del local hacia el proveedor para convertirse en texto. Conviene que los empleados lo sepan.
+5. **Desde qué equipo se crean y se escriben las claves.** La regla vigente de infraestructura desde
+   el incidente de noviembre es no crear ni manejar secretos nuevos desde el computador de
+   administración. Propone crear las claves desde otro equipo o el celular y escribirlas en el
+   servidor desde la terminal web del proveedor del servidor. Pendiente de decisión del dueño.
 
 ## 7. Alcance, en entregas
 
@@ -232,3 +246,16 @@ entra nada.
 
 El piloto se mide con tres números: cuántos pedidos dictados se aprueban sin corregir, cuánto tarda
 el agente en responder, y cuántas veces el cajero abandona el agente y termina por la caja.
+
+**Estado y fechas (al 2026-12-02, estimadas).** La construcción empezó el 2026-12-02, con agentes de
+inteligencia artificial trabajando en paralelo sobre un diseño común; nada está todavía en staging
+ni en producción.
+
+| Entrega | Fecha estimada | Qué hace falta del dueño |
+|---|---|---|
+| 1. Modo simulado, en staging | alrededor del 7 de diciembre | Probar el panel y confirmar D11–D14 |
+| 2. Modelo real | 8 o 9 de diciembre | La clave de Anthropic (recarga mínima USD 5) |
+| 3. Voz real y salida al piloto | prueba el 10; piloto entre el 14 y el 17 de diciembre | Las 40 frases grabadas, las cuentas de voz, la certificación en staging y autorizar la noche del despliegue |
+
+El agente sale a producción apagado; encenderlo en Casaletto, en plena temporada de diciembre, lo
+decide el dueño.

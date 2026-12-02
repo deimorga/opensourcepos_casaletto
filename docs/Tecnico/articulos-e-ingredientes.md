@@ -5,6 +5,8 @@
 > `casaletto-ospos:rollback-20260924-preborrado`, respaldo `/root/backups/prod-20260924-pre-borrado/`),
 > probados en staging y con `ItemsDeleteGuardTest` (4) en CI.
 >
+> **2026-12-02:** los ingredientes de un combo se resolvían por código impreso (§6), en corrección.
+>
 > Documento hermano: `docs/Funcional/articulos-e-ingredientes.md`.
 
 ## 1. El defecto
@@ -63,3 +65,26 @@ ensayado antes con `ROLLBACK`. Sin usuarios con sesión en los 10 minutos previo
 - Otros caminos que ponen `deleted = 1` (importación CSV, carga masiva): no borran artículos hoy; si
   algún día lo hacen, deben pasar por la misma comprobación.
 - Los 19 artículos activos sin código (algunos duplicados): pendiente de asignar códigos nuevos.
+
+## 6. Los ingredientes de un combo se resolvían por código (2026-12-02)
+
+`Sale_lib::add_item_kit()` le pasa a `add_item()` el `item_id` **desnudo** de cada componente, y
+`out_of_stock()` hace lo mismo para el aviso de existencias. Los dos resuelven con
+`Item::get_info_by_id_or_number()`, que busca primero por `item_number` y solo después por `item_id`
+(`Item.php` ~752-784). Si el id de un componente es el código impreso de otro artículo, entra (y se
+descuenta) el otro.
+
+Lo encontró el carril 0b del agente de ventas al extraer `Register_line_adder`
+(`agente-de-ventas.md` §7.3). Se corrige en el carril D, en la rama `feat/sales_agent`:
+`add_item_kit()` pasa `Item::id_token()` y `out_of_stock()` resuelve su argumento como id (todos sus
+llamadores le pasan un id ya resuelto). Con su prueba de la colisión. Llega a producción con el
+agente.
+
+No se midió si ya pasó en producción: la consulta habría que hacerla con la llave de despliegue, que
+infraestructura da por expuesta y va a rotar.
+
+Dos comportamientos heredados de `add_item_kit()` que **no** se cambian aquí: recibe
+`$kit_price_option` como `bool`, así que `PRICE_OPTION_KIT_STOCK` (2) se vuelve `KIT` (1) y los
+componentes entran a precio 0; y no tiene `include_deleted`, así que un combo con un componente
+borrado no se puede agregar.
+

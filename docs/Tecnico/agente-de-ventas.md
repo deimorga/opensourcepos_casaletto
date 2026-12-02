@@ -700,3 +700,27 @@ basta para dejar la caja como antes sin volver atrás.
 - **Costo sin techo.** Tope diario por negocio y límite por empleado (§9).
 - **Dependencia de dos servicios externos.** La caja no depende de ninguno (§2.6).
 - **Cambios de los modelos.** El modelo es una variable; la evaluación (§13) dice si uno nuevo sirve.
+
+## 19. Construcción: carriles y estado
+
+**Al 2026-12-02.** Lo construyen agentes de Claude en paralelo, cada uno en su propia rama
+`feat/sales_agent_<carril>` salida de la rama de integración `feat/sales_agent`, con la lista de
+archivos que le toca fijada en `agente-de-ventas-contratos.md` §8. Los agentes desarrollan y prueban
+en CI; la sesión principal integra, despliega y certifica en staging con el navegador. Nada entra a
+`develop` hasta que el conjunto esté integrado y en verde.
+
+| Carril | Qué construye | Estado |
+|---|---|---|
+| 0a | Tablas, modelos, puerta (interruptor, permiso, clave), interfaces, catálogo | Integrado (`9e7dc8c54`) |
+| 0b | `Register_line_adder` (id marcado; corrige comandas) y `Sales_agent_pricing` (total exacto) | Integrado (`a4b1b8b14`) |
+| G | Validación del audio, órdenes habladas, transcriptor simulado | Integrado (`6659f0d10`) |
+| B | Intérprete, cliente de Claude sobre el SDK oficial, cliente simulado | En construcción |
+| D | Carga a la cuenta, `postAgentApply`, id marcado en los ingredientes de combos, carga todo-o-nada | En construcción |
+| F | Panel en la pantalla de Ventas | En construcción |
+| A | `Sales_agent_orders`: valida lo que propone el modelo y arma el estado del panel | Empieza al liberarse un agente |
+| E | Controlador `sales_agent/*`, topes, pestaña de Configuración | Después de A y B |
+
+Luego: integración, pruebas de punta a punta con los simulados, revisión de código y de seguridad
+por agentes que no escribieron el código, y despliegue a staging en modo simulado. Fechas estimadas
+en el funcional §7.
+

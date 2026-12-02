@@ -189,6 +189,23 @@ normal: cubren `SKIP_MIGRATIONS=1` y una tabla perdida a mano.
 - Las fechas de las tres tablas son `DATETIME`, no `TIMESTAMP`: así la regla de MySQL que le pone
   `ON UPDATE CURRENT_TIMESTAMP` a la primera `TIMESTAMP` sin default no puede aparecer nunca.
 
+### 0.11 El plato entraba por código y no por id (corregido el 2026-12-02)
+
+Encontrado al diseñar el agente de ventas. `Order_ticket_register::add_line()` le pasaba a
+`Sale_lib::add_item()` el `item_id` desnudo, y `add_item()` resuelve con
+`Item::get_info_by_id_or_number()`, que busca **primero por código impreso**: si el id de un plato
+coincidía con el código de otro producto, a la cuenta entraba el otro. La lógica de `add_line()` se
+movió a `Register_line_adder` (compartida con el agente), que pasa siempre `Item::id_token()`, con su
+prueba de la colisión. Un combo cuyo id choca con el código de otro combo ahora se salta y el resto
+del pedido sigue (antes cortaba el pedido entero).
+
+En la misma rama, todavía en construcción: la carga pasa a ser **todo o nada** por plato (un combo
+que fallaba a medias se autoguardaba incompleto y su artículo representativo se volvía a sumar en
+cada redibujado), y los ingredientes de los combos también entran por id
+(`articulos-e-ingredientes.md` §6).
+
+**Estado:** en la rama `feat/sales_agent`; llega a producción con el agente de ventas.
+
 ---
 
 ## 1. Mapa de lo que existe
