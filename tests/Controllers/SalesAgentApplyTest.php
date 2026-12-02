@@ -3,6 +3,7 @@
 namespace Tests\Controllers;
 
 use App\Libraries\Sales_agent_gate;
+use App\Libraries\Sales_agent_orders;
 use App\Libraries\Sales_agent_register;
 use App\Models\Appconfig;
 use App\Models\Sale;
@@ -328,6 +329,23 @@ final class SalesAgentApplyTest extends CIUnitTestCase
     }
 
     /**
+     * The panel showed one line; another arrived after it was drawn (a slow model answer). The
+     * approval of what was shown loads nothing, says so, and leaves the order open to look at again.
+     */
+    public function testAnOrderThatChangedAfterThePanelWasDrawnIsNotLoaded(): void
+    {
+        $order   = $this->makeOrder(1, [[$this->itemA, '1', '10.00']]);
+        $version = $this->versionOf($order);
+        model(Sales_agent_order_line::class, false)->add_line($order, $this->itemB, '1.000', '7.00', 'tarde');
+
+        $this->apply($order, 'button', null, $version)->assertSee(esc(lang('Sales_agent.apply_changed')));
+
+        $this->assertSame([], $this->cartQuantities());
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->order($order)['status']);
+        $this->assertArrayNotHasKey(Sales_agent_gate::SESSION_APPLIED_KEY, $_SESSION);
+    }
+
+    /**
      * Any other way out of the cart (here, cancelling it) forgets the orders waiting for a sale.
      */
     public function testCancellingTheCartForgetsTheOrdersWaitingForASale(): void
@@ -495,13 +513,25 @@ final class SalesAgentApplyTest extends CIUnitTestCase
         return (int) $row->sale_id;
     }
 
-    private function apply(int $order, string $approvedVia = 'button', ?string $token = null): TestResponse
+    /**
+     * Posts the approval as the panel does, with the version of the order as it is now unless one is
+     * given.
+     */
+    private function apply(int $order, string $approvedVia = 'button', ?string $token = null, ?string $version = null): TestResponse
     {
         return $this->postReq('sales/agentApply', [
             'order_id'      => (string) $order,
+            'order_version' => $version ?? $this->versionOf($order),
             'approved_via'  => $approvedVia,
             'request_token' => $token ?? $this->freshToken(),
         ]);
+    }
+
+    private function versionOf(int $order): string
+    {
+        $row = model(Sales_agent_order::class, false)->get_order($order);
+
+        return Sales_agent_orders::version_of(model(Sales_agent_order_line::class, false)->get_lines($order), $row['pending_questions'] ?? []);
     }
 
     private function freshToken(): string

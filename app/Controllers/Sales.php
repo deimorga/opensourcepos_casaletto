@@ -2739,6 +2739,9 @@ class Sales extends Secure_Controller
             'dinner_table_id'    => $dinner_table,
             'mode'               => $this->sale_lib->get_mode(),
             'session_token_hash' => $session_token_hash,
+            // The version of the order the panel showed (Sales_agent_orders::version_of()): apply()
+            // loads it only if, once claimed, it still holds exactly that. Missing means `changed`.
+            'order_version'      => substr((string) $this->request->getPost('order_version'), 0, 64),
         ];
 
         $before = $this->sale_lib->get_cart();

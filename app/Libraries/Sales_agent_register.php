@@ -13,10 +13,10 @@ use Throwable;
  *
  * The order the seller dictated lives OUTSIDE the cart (sales_agent_orders) until they approve it.
  * apply() checks that it can still be loaded as it was shown -- this session's, still open, nothing
- * left to answer, the same account, the same prices -- and only then adds its lines with the till's
- * own logic (Register_line_adder): the catalogue price of this instant, no deleted products, the
- * discount the cashier would get typing the product, a kit with its ingredients. If any line cannot
- * go in, the cart is put back exactly as it was.
+ * left to answer, the same account, the same prices, the same lines (its version) -- and only then
+ * adds its lines with the till's own logic (Register_line_adder): the catalogue price of this
+ * instant, no deleted products, the discount the cashier would get typing the product, a kit with
+ * its ingredients. If any line cannot go in, the cart is put back exactly as it was.
  *
  * It does not autosave and it does not decide which sale the order belongs to: that is Sales's
  * (postAgentApply(), postComplete()), which owns the tab and the session. Same split as
@@ -60,11 +60,17 @@ class Sales_agent_register
      *  wrong_account      the account on screen is not the one the order was taken for
      *  price_changed      a catalogue price moved since it was shown: the lines are updated to the
      *                     new prices so the panel shows them, and the seller approves again
+     *  changed            once claimed, the order is not what the panel showed: its version is not
+     *                     $context['order_version'] (or none was sent). Released, cart untouched;
+     *                     the seller looks at it again
      *  add_failed         a line could not go in (the cart is as it was), or anything threw
      *
      * Once every check passes, the order is CLAIMED atomically (Sales_agent_order::claim_for_apply(),
      * open -> applying) before the cart is touched; an approval that finds it already taken answers
-     * not_open. When the load fails the claim is released (back to open). When it succeeds the order
+     * not_open. Then it is read again -- nothing can write it any more, every edit locks the row and
+     * needs `open` -- and its version (Sales_agent_orders::version_of()) must be the one the panel
+     * showed; exactly those lines, read after the claim, are what is loaded. When the load fails the
+     * claim is released (back to open). When it succeeds the order
      * stays `applying` and the CALLER finishes it: mark_applied() once the account is saved, or
      * release() if saving the tab failed. If neither happens -- the request died, or recording
      * `applied` failed -- the order stays `applying` and is never offered again: the price of that
@@ -73,7 +79,7 @@ class Sales_agent_register
      * `warnings` are the register's stock warnings of what was added, one per product, with its
      * name. `order` is the order with its `lines`, or null when there is none to show.
      *
-     * @param array{item_location: int, customer_id: int, discount: string, discount_type: int, dinner_table_id: ?int, mode: string, session_token_hash: string} $context
+     * @param array{item_location: int, customer_id: int, discount: string, discount_type: int, dinner_table_id: ?int, mode: string, session_token_hash: string, order_version: string} $context
      *
      * @return array{ok: bool, error: string, warnings: list<string>, order: ?array}
      */
@@ -108,12 +114,46 @@ class Sales_agent_register
                 return self::result('not_open', $order);
             }
 
-            $claimed         = true;
+            $claimed = true;
+
+            // Read again now that it is claimed: from here on nothing can write it (every edit locks
+            // the row and needs `open`), so this is exactly what will be loaded. It must be what the
+            // panel showed -- a slow model answer that finished after the panel was drawn, or a line
+            // written between the first read and the claim, changes the version.
+            $claimed_order = $this->own_order($order_id, (string) $context['session_token_hash']);
+            $expected      = (string) ($context['order_version'] ?? '');
+
+            if ($claimed_order === null
+                || $expected === ''
+                || ! hash_equals(Sales_agent_orders::version_of($claimed_order['lines'], $claimed_order['pending_questions']), $expected)) {
+                $this->release($order_id);
+                $claimed = false;
+                $order   = $claimed_order ?? $order;
+
+                $order['status'] = Sales_agent_order::STATUS_OPEN;
+
+                return self::result('changed', $order);
+            }
+
+            $order           = $claimed_order;
             $order['status'] = Sales_agent_order::STATUS_APPLYING;
-            $before          = $sale_lib->get_cart();
-            $item_location   = (int) ($context['item_location'] ?? 0);
-            $adder           = new Register_line_adder();
-            $options         = [
+
+            // The same version as shown already implies this, but it costs nothing to be sure that
+            // what is about to be loaded has nothing left to answer.
+            $unfinished = $this->unfinished($order);
+
+            if ($unfinished !== '') {
+                $this->release($order_id);
+                $claimed         = false;
+                $order['status'] = Sales_agent_order::STATUS_OPEN;
+
+                return self::result($unfinished, $order);
+            }
+
+            $before        = $sale_lib->get_cart();
+            $item_location = (int) ($context['item_location'] ?? 0);
+            $adder         = new Register_line_adder();
+            $options       = [
                 'include_deleted'    => false,
                 'discount'           => (string) ($context['discount'] ?? '0'),
                 'discount_type'      => (int) ($context['discount_type'] ?? PERCENT),
@@ -179,11 +219,17 @@ class Sales_agent_register
     public function mark_applied(int $order_id, string $approved_via, ?int $sale_id): void
     {
         try {
-            model(Sales_agent_order::class)->set_status($order_id, Sales_agent_order::STATUS_APPLIED, [
+            // Only from `applying`, the claim apply() left: an order released, cancelled or already
+            // applied is not rewritten.
+            $marked = model(Sales_agent_order::class)->mark_applied($order_id, [
                 'approved_via' => in_array($approved_via, self::APPROVED_VIA, true) ? $approved_via : 'button',
                 'applied_at'   => date('Y-m-d H:i:s'),
                 'sale_id'      => $sale_id !== null && $sale_id > 0 ? $sale_id : null,
             ]);
+
+            if (! $marked) {
+                log_message('error', 'Agente de ventas (mark_applied, pedido ' . $order_id . '): el pedido no estaba en applying; no se marcó.');
+            }
         } catch (Throwable $e) {
             $this->log('mark_applied', $order_id, $e);
         }
@@ -258,14 +304,10 @@ class Sales_agent_register
             return 'expired';
         }
 
-        foreach ($order['pending_questions'] as $question) {
-            if (is_array($question) && in_array($question['kind'] ?? null, self::BLOCKING_QUESTIONS, true)) {
-                return 'pending_questions';
-            }
-        }
+        $unfinished = $this->unfinished($order);
 
-        if ($order['lines'] === []) {
-            return 'empty';
+        if ($unfinished !== '') {
+            return $unfinished;
         }
 
         if (($context['mode'] ?? '') !== 'sale') {
@@ -280,6 +322,20 @@ class Sales_agent_register
         }
 
         return '';
+    }
+
+    /**
+     * 'pending_questions' while a choice or a weight is unanswered, 'empty' without lines, else ''.
+     */
+    private function unfinished(array $order): string
+    {
+        foreach ($order['pending_questions'] as $question) {
+            if (is_array($question) && in_array($question['kind'] ?? null, self::BLOCKING_QUESTIONS, true)) {
+                return 'pending_questions';
+            }
+        }
+
+        return $order['lines'] === [] ? 'empty' : '';
     }
 
     /**

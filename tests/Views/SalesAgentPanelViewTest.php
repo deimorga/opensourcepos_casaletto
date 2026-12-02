@@ -60,6 +60,7 @@ final class SalesAgentPanelViewTest extends CIUnitTestCase
             'total'         => '36000.00',
             'total_display' => '$36.000',
             'can_apply'     => $can_apply,
+            'version'       => str_repeat('ab', 32),
         ];
     }
 
@@ -193,6 +194,21 @@ final class SalesAgentPanelViewTest extends CIUnitTestCase
         $this->assertMatchesRegularExpression('/<input type="hidden" name="request_token" value="a1b2c3d4e5f60718293a4b5c6d7e8f90">/', $html);
         $this->assertMatchesRegularExpression('/<input type="hidden" name="order_id"[^>]*value="12">/', $html);
         $this->assertMatchesRegularExpression('/<input type="hidden" name="approved_via"[^>]*value="button">/', $html);
+    }
+
+    /**
+     * The approval carries the version of the order as drawn, and the script rewrites it with every
+     * state it draws and again on approving: the server loads only what the seller saw.
+     */
+    public function testTheApplyFormCarriesTheVersionOfTheOrderAsDrawn(): void
+    {
+        $html = $this->render($this->sales_agent(['state' => $this->order_state()]));
+
+        $this->assertMatchesRegularExpression('/<input type="hidden" name="order_version"[^>]*value="' . str_repeat('ab', 32) . '">/', $html);
+        $this->assertSame(2, substr_count($html, "$('#sales_agent_apply_order_version').val("), 'Set when a state is drawn and when approving.');
+
+        $empty = $this->render($this->sales_agent());
+        $this->assertMatchesRegularExpression('/<input type="hidden" name="order_version"[^>]*value="">/', $empty);
     }
 
     /**

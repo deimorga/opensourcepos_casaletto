@@ -38,6 +38,7 @@ return [
     'apply_wrong_mode'        => 'El agente solo carga pedidos en modo venta.',
     'apply_wrong_account'     => 'Ese pedido se armó para otra cuenta. Vuelva a esa cuenta para cargarlo, o cancélelo.',
     'apply_price_changed'     => 'Cambió el precio de algún producto. Revise el pedido con los precios nuevos y apruébelo otra vez.',
+    'apply_changed'           => 'El pedido cambió mientras lo revisaba: mírelo de nuevo antes de aprobar.',
     'apply_add_failed'        => 'No se pudo cargar el pedido: algún producto ya no se puede vender. La cuenta quedó como estaba.',
     'apply_save_failed'       => 'No se pudo guardar la cuenta, así que el pedido no se cargó. Vuelva a intentarlo.',
     'apply_already_applied'   => 'Ese pedido ya se había cargado a la cuenta.',

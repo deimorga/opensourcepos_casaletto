@@ -3,6 +3,8 @@
 namespace App\Models;
 
 use CodeIgniter\Model;
+use RuntimeException;
+use Throwable;
 
 /**
  * The proposed order of the sales agent: what a seller dictated or typed, held OUTSIDE the cart until
@@ -177,6 +179,90 @@ class Sales_agent_order extends Model
             ->where('status', self::STATUS_OPEN)
             ->where('session_token_hash', $session_token_hash)
             ->update(['status' => self::STATUS_APPLYING, 'updated_at' => date('Y-m-d H:i:s')]);
+
+        return $this->db->affectedRows() === 1;
+    }
+
+    /**
+     * Runs $write -- an edit of the order's lines or questions -- inside a transaction that first
+     * locks the order's row (SELECT ... FOR UPDATE), and hands it the order when it is still `open`,
+     * null when it is not (missing, being approved, applied, cancelled...). What $write returns is
+     * returned.
+     *
+     * WHY: the approval claims the order with an UPDATE open -> applying and then reads its lines
+     * (Sales_agent_register::apply()). Without the lock, a slow edit that had already checked "open"
+     * could write a line after the claim, and that line would end in an applied order without ever
+     * having been loaded or shown. With it the two take turns on the row: the claim waits for an
+     * edit in progress to commit -- and then sees what it wrote, which changes the order's version
+     * -- or the edit waits for the claim and finds the order `applying`.
+     *
+     * Nested in an outer transaction it joins it (CodeIgniter counts the depth): the lock is held
+     * until the outer one ends. If $write throws, or a query inside fails without throwing
+     * (DBDebug off, as in production), everything it wrote is rolled back and an exception is
+     * thrown.
+     *
+     * @template T
+     *
+     * @param callable(?array): T $write
+     *
+     * @return T
+     */
+    public function write_while_open(int $order_id, callable $write): mixed
+    {
+        // A failed query earlier in this request leaves the connection's status false (strict mode);
+        // it must not roll back this unrelated write. Never reset inside someone else's transaction.
+        if ($this->db->transDepth === 0) {
+            $this->db->resetTransStatus();
+        }
+
+        $this->db->transBegin();
+
+        try {
+            $row = $this->db->query(
+                'SELECT * FROM ' . $this->db->prefixTable($this->table) . ' WHERE ' . $this->primaryKey . ' = ? FOR UPDATE',
+                [$order_id],
+            )->getRowArray();
+
+            $order  = $row === null ? null : $this->decode($row);
+            $result = $write($order !== null && $order['status'] === self::STATUS_OPEN ? $order : null);
+        } catch (Throwable $e) {
+            $this->db->transRollback();
+
+            throw $e;
+        }
+
+        if ($this->db->transStatus() === false) {
+            $this->db->transRollback();
+
+            throw new RuntimeException('Sales_agent_order::write_while_open(): a query failed on order ' . $order_id . '; rolled back.');
+        }
+
+        $this->db->transCommit();
+
+        return $result;
+    }
+
+    /**
+     * The order went into the account: applying -> applied, with how and when. Only from
+     * `applying`, the status the approval's claim left: an order that is not there (released,
+     * cancelled, already applied) is left as it is. True when this call wrote it.
+     *
+     * @param array{approved_via?: string, applied_at?: string, sale_id?: int|null} $extra
+     */
+    public function mark_applied(int $order_id, array $extra): bool
+    {
+        $set = ['status' => self::STATUS_APPLIED, 'updated_at' => date('Y-m-d H:i:s')];
+
+        foreach (self::STATUS_EXTRAS as $column) {
+            if (array_key_exists($column, $extra)) {
+                $set[$column] = $extra[$column];
+            }
+        }
+
+        $this->db->table($this->table)
+            ->where($this->primaryKey, $order_id)
+            ->where('status', self::STATUS_APPLYING)
+            ->update($set);
 
         return $this->db->affectedRows() === 1;
     }
