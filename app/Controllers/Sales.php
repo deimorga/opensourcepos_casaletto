@@ -6,8 +6,11 @@ use App\Libraries\Barcode_lib;
 use App\Libraries\Email_lib;
 use App\Libraries\Identity_document;
 use App\Libraries\Order_ticket_register;
+use App\Libraries\Order_ticket_request_guard;
 use App\Libraries\Presale_register;
 use App\Libraries\Sale_lib;
+use App\Libraries\Sales_agent_gate;
+use App\Libraries\Sales_agent_register;
 use App\Libraries\Tax_lib;
 use App\Libraries\Token_lib;
 use App\Models\Cashup;
@@ -29,6 +32,7 @@ use App\Models\Stock_location;
 use App\Models\Tokens\Token_invoice_count;
 use App\Models\Tokens\Token_customer;
 use App\Models\Tokens\Token_invoice_sequence;
+use CodeIgniter\Config\Factories;
 use CodeIgniter\HTTP\RedirectResponse;
 use CodeIgniter\HTTP\ResponseInterface;
 use Config\Services;
@@ -463,7 +467,13 @@ class Sales extends Secure_Controller
 
         $this->sale_lib->set_dinner_table($dinner_table);
         $this->sale_lib->empty_payments();
-        $this->_autosave_open_tab();
+
+        // The cart now has a sale of its own: a sales agent order loaded while it lived only in the
+        // session belongs to that sale from here on.
+        if ($this->_autosave_open_tab()) {
+            $this->_link_applied_agent_orders($this->sale_lib->get_sale_id());
+        }
+
         $this->_trace_tab('lleva');
 
         return null;
@@ -1572,6 +1582,8 @@ class Sales extends Secure_Controller
                     $this->_apply_pending_reprices((int) $data['sale_id_num'], $employee_id, $sale_type);
                     // Never throws: a ticket register that fails cannot un-charge a paid sale.
                     $this->order_tickets->mark_charged((int) $data['sale_id_num']);
+                    // Same: the sales agent's orders loaded into this cart now belong to this sale.
+                    $this->_link_applied_agent_orders((int) $data['sale_id_num']);
 
                     $data['barcode'] = $this->barcode_lib->generate_receipt_barcode($data['sale_id']);
                     $this->sale_lib->clear_all();
@@ -1685,6 +1697,9 @@ class Sales extends Secure_Controller
                 $this->_apply_pending_reprices((int) $data['sale_id_num'], $employee_id, $sale_type);
                 // Same moment, same reason: the order ticket this sale charges is closed. Never throws.
                 $this->order_tickets->mark_charged((int) $data['sale_id_num']);
+                // And the sales agent's orders loaded into a cart that lived only in the session
+                // (Delivery, Take Away, no tables) now know their sale. Never throws.
+                $this->_link_applied_agent_orders((int) $data['sale_id_num']);
 
                 $data['barcode'] = $this->barcode_lib->generate_receipt_barcode($data['sale_id']);
 
@@ -2647,6 +2662,251 @@ class Sales extends Secure_Controller
         return $this->_reload();
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Sales agent (docs/Tecnico/agente-de-ventas.md §7)
+    //
+    // The seller dictates or types an order in the panel (sales/agent_panel.php); it is held outside
+    // the cart until they approve it, and approving it posts here. The checks and the loading live in
+    // Sales_agent_register; what needs this controller -- the tab's autosave, the session, the
+    // redraw -- lives here. Nothing in this section may stop the register from charging: with the
+    // agent off, without its tables or failing, the register renders and charges exactly as before.
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * The seller approved the agent's order (with the button or by voice): it goes into the account
+     * on screen, whole or not at all. Posted by the panel as a classic form; answers with the
+     * register.
+     *
+     * Reads from the POST: `order_id`, `approved_via` (`button` | `voice`; anything else is
+     * `button`) and `request_token`, the single-use token of Order_ticket_request_guard. The register
+     * does no Post/Redirect/Get, so an F5 after approving resends this form: the second arrival of
+     * the same token loads nothing and only says it was already loaded.
+     *
+     * On a real table the order is autosaved into the open tab and gets its sale_id now; if that
+     * save fails the cart is put back as it was (the pattern of _sync_order_ticket()). On Delivery,
+     * Take Away or without tables the cart lives only in the session: the order id is kept under
+     * Sales_agent_gate::SESSION_APPLIED_KEY and postComplete() links it to the sale.
+     *
+     * @noinspection PhpUnused
+     */
+    public function postAgentApply(): ResponseInterface|string
+    {
+        if (($refused = $this->_refuse_on_presale_delivery()) !== null) {
+            return $refused;
+        }
+
+        try {
+            $gate = $this->_sales_agent_gate();
+            $employee_id = (int) $this->employee->get_logged_in_employee_info()->person_id;
+
+            if (!$gate->can_use($employee_id)) {
+                return $this->_reload(['error' => lang('Sales_agent.gate_' . $gate->status($employee_id))]);
+            }
+
+            $session_token_hash = $gate->session_token_hash();
+        } catch (Throwable $e) {
+            log_message('critical', 'Agente de ventas (postAgentApply): ' . $e->getMessage());
+
+            return $this->_reload(['error' => lang('Sales_agent.gate_disabled')]);
+        }
+
+        $token = (string) $this->request->getPost(Order_ticket_request_guard::FIELD);
+
+        if (!(new Order_ticket_request_guard())->claim($token === '' ? null : $token)) {
+            // No token at all is a page drawn before the form had one; a used one is the F5.
+            return $this->_reload($token === ''
+                ? ['error' => lang('Sales_agent.apply_stale_form')]
+                : ['warning' => lang('Sales_agent.apply_already_applied')]);
+        }
+
+        $order_id = (int) $this->request->getPost('order_id', FILTER_SANITIZE_NUMBER_INT);
+        $approved_via = (string) $this->request->getPost('approved_via');
+
+        [$discount, $discount_type] = $this->_effective_discount();
+        $dinner_table = $this->sale_lib->get_dinner_table();
+
+        $context = [
+            'item_location'      => $this->sale_lib->get_sale_location(),
+            'customer_id'        => $this->sale_lib->get_customer(),
+            'discount'           => (string) $discount,
+            'discount_type'      => (int) $discount_type,
+            'dinner_table_id'    => $dinner_table,
+            'mode'               => $this->sale_lib->get_mode(),
+            'session_token_hash' => $session_token_hash,
+        ];
+
+        $before = $this->sale_lib->get_cart();
+        $register = $this->_sales_agent_register();
+        $result = $register->apply($this->sale_lib, $order_id, $context);
+
+        if (!$result['ok']) {
+            return $this->_reload(['error' => lang('Sales_agent.apply_' . $result['error'])]);
+        }
+
+        $sale_id = null;
+
+        if ($this->config['dinner_table_enable'] && $dinner_table !== null && $dinner_table > 2) {
+            try {
+                $saved = $this->_autosave_open_tab();
+            } catch (Throwable $e) {
+                log_message('critical', 'Agente de ventas (postAgentApply, autosave, pedido ' . $order_id . '): ' . $e->getMessage());
+                $saved = false;
+            }
+
+            if (!$saved) {
+                // The tab in the database never got the order: neither does the cart on screen.
+                $this->sale_lib->set_cart($before);
+
+                return $this->_reload(['error' => lang('Sales_agent.apply_save_failed')]);
+            }
+
+            $sale_id = $this->sale_lib->get_sale_id();
+        }
+
+        $register->mark_applied($order_id, $approved_via, $sale_id);
+
+        if ($sale_id === null) {
+            $this->_remember_applied_agent_order($order_id);
+        }
+
+        $data = ['success' => lang('Sales_agent.apply_done')];
+
+        if ($result['warnings'] !== []) {
+            $data['warning'] = implode(' ', $result['warnings']);
+        }
+
+        return $this->_reload($data);
+    }
+
+    /**
+     * Through Factories, not `new`, so a test can put a double in their place
+     * (Factories::injectMock('libraries', Sales_agent_gate::class, $double)): "no tables" and "the
+     * agent throws" cannot be produced otherwise on a database shared between test files.
+     */
+    private function _sales_agent_gate(): Sales_agent_gate
+    {
+        return Factories::libraries(Sales_agent_gate::class);
+    }
+
+    private function _sales_agent_register(): Sales_agent_register
+    {
+        return Factories::libraries(Sales_agent_register::class);
+    }
+
+    /**
+     * An order loaded into a cart that has no sale yet. A list: the seller may load several orders
+     * into the same account before charging it.
+     */
+    private function _remember_applied_agent_order(int $order_id): void
+    {
+        $applied = $this->session->get(Sales_agent_gate::SESSION_APPLIED_KEY);
+        $applied = is_array($applied) ? array_values($applied) : [];
+
+        if (!in_array($order_id, $applied, true)) {
+            $applied[] = $order_id;
+        }
+
+        $this->session->set(Sales_agent_gate::SESSION_APPLIED_KEY, $applied);
+    }
+
+    /**
+     * The cart that held the orders under SESSION_APPLIED_KEY has a sale now (it was completed, or
+     * carried to a real table): each order gets that sale_id and the key is emptied. Never throws:
+     * completing a sale cannot depend on it.
+     */
+    private function _link_applied_agent_orders(int $sale_id): void
+    {
+        try {
+            $applied = $this->session->get(Sales_agent_gate::SESSION_APPLIED_KEY);
+
+            if ($applied === null) {
+                return;
+            }
+
+            $this->session->remove(Sales_agent_gate::SESSION_APPLIED_KEY);
+
+            if ($sale_id <= 0) {
+                return;
+            }
+
+            $register = $this->_sales_agent_register();
+
+            foreach ((array) $applied as $order_id) {
+                $register->link_sale((int) $order_id, $sale_id);
+            }
+        } catch (Throwable $e) {
+            log_message('critical', 'Agente de ventas (link_sale, venta ' . $sale_id . '): ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * What the register view needs to draw the agent's panel (contract §6). The panel is not drawn
+     * unless `status` is `ready`; with `usable` false it is drawn switched off.
+     *
+     * NEVER THROWS and costs nothing beyond the gate when the agent is not ready for this employee:
+     * a business that never turned it on pays one settings lookup. Any failure answers `disabled`,
+     * and the register renders exactly as it did before the agent existed.
+     *
+     * @return array{status: string, usable: bool, voice: bool, state: ?array, apply_token: string}
+     */
+    private function _sales_agent_view_data(array $data): array
+    {
+        $off = ['status' => 'disabled', 'usable' => false, 'voice' => false, 'state' => null, 'apply_token' => ''];
+
+        try {
+            $gate = $this->_sales_agent_gate();
+            $status = $gate->status((int) $this->employee->get_logged_in_employee_info()->person_id);
+
+            if ($status !== 'ready') {
+                return ['status' => $status] + $off;
+            }
+
+            return [
+                'status'      => 'ready',
+                // A return, a quote, a work order, an invoice or a presale delivery is not where an
+                // order is loaded: the panel is shown switched off.
+                'usable'      => ($data['mode'] ?? '') === 'sale' && ($data['presale_delivery'] ?? null) === null,
+                'voice'       => $gate->has_voice(),
+                'state'       => $this->_sales_agent_state($gate, $data),
+                'apply_token' => (new Order_ticket_request_guard())->issue(),
+            ];
+        } catch (Throwable $e) {
+            log_message('critical', 'Agente de ventas (_reload): ' . $e->getMessage());
+
+            return $off;
+        }
+    }
+
+    /**
+     * The open order of this session, as the panel shows it (contract §5), or null.
+     */
+    private function _sales_agent_state(Sales_agent_gate $gate, array $data): ?array
+    {
+        // lane A: Sales_agent_orders is built in parallel (carril A). Until it is merged there is no
+        // order to show; once it is, this branch is the only one taken.
+        if (!class_exists(\App\Libraries\Sales_agent_orders::class)) {
+            return null;
+        }
+
+        $orders = new \App\Libraries\Sales_agent_orders();
+        $order = $orders->current($gate->session_token_hash());
+
+        if ($order === null) {
+            return null;
+        }
+
+        [$discount, $discount_type] = $this->_effective_discount();
+
+        return $orders->state((int) $order['sales_agent_order_id'], [
+            'item_location'   => (int) $data['stock_location'],
+            'cart'            => $data['cart'],
+            'customer_id'     => $this->sale_lib->get_customer(),
+            'discount'        => (string) $discount,
+            'discount_type'   => (int) $discount_type,
+            'dinner_table_id' => $data['selected_table'],
+        ]);
+    }
+
     /**
      * @param array $data
      * @return void
@@ -2815,6 +3075,9 @@ class Sales extends Secure_Controller
         // weight. It is what makes the weight field appear -- and the reason a
         // shop with no kilo-priced items never sees one.
         $data['weight_entry'] = $this->sale_lib->get_weight_entry();
+
+        // Last, from what the screen is about to show. Never throws: see _sales_agent_view_data().
+        $data['sales_agent'] = $this->_sales_agent_view_data($data);
 
         return view("sales/register", $data);
     }
