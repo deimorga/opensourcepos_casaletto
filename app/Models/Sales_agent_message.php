@@ -19,10 +19,12 @@ class Sales_agent_message extends Model
     protected $useSoftDeletes   = false;
 
     /**
-     * Must stay identical to Migration_AddSalesAgent::WRITABLE_COLUMNS_MESSAGES.
+     * Must stay identical to Migration_AddSalesAgent::WRITABLE_COLUMNS_MESSAGES plus
+     * Migration_AddSalesAgentMessageEmployee::WRITABLE_COLUMNS_ADDED.
      */
     protected $allowedFields = [
         'sales_agent_order_id',
+        'employee_id',
         'seq',
         'channel',
         'utterance',
@@ -65,13 +67,13 @@ class Sales_agent_message extends Model
 
     /**
      * Completes a row written before the call (the controller logs first and calls the providers
-     * after). `seq` and `created_at` are the row's own and are never changed from outside; moving the
-     * row to another order gives it the next `seq` there, so the conversation of that order still reads
-     * in order. `error` is cut to its column.
+     * after). `seq`, `created_at` and `employee_id` are the row's own and are never changed from
+     * outside; moving the row to another order gives it the next `seq` there, so the conversation of
+     * that order still reads in order. `error` is cut to its column.
      */
     public function update_message(int $message_id, array $fields): bool
     {
-        unset($fields['seq'], $fields['created_at'], $fields[$this->primaryKey]);
+        unset($fields['seq'], $fields['created_at'], $fields['employee_id'], $fields[$this->primaryKey]);
 
         if (array_key_exists('sales_agent_order_id', $fields)) {
             $order_id = (int) $fields['sales_agent_order_id'];
@@ -149,6 +151,19 @@ class Sales_agent_message extends Model
     {
         return $this->db->table($this->table)
             ->where('created_at >=', date('Y-m-d 00:00:00'))
+            ->countAllResults();
+    }
+
+    /**
+     * Messages of one employee in the last $seconds, for the per-minute limit. A count of the table and
+     * not a cache: it cannot fail open, and it sees the calls still in flight (logged before the call).
+     * The cut is computed in PHP, the same clock that writes `created_at`.
+     */
+    public function count_recent_for_employee(int $employee_id, int $seconds = 60): int
+    {
+        return $this->db->table($this->table)
+            ->where('employee_id', $employee_id)
+            ->where('created_at >=', date('Y-m-d H:i:s', time() - max(1, $seconds)))
             ->countAllResults();
     }
 }

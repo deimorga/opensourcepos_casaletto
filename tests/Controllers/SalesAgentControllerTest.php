@@ -22,7 +22,6 @@ use CodeIgniter\HTTP\Files\UploadedFile;
 use CodeIgniter\Test\CIUnitTestCase;
 use CodeIgniter\Test\DatabaseTestTrait;
 use CodeIgniter\Test\FeatureTestTrait;
-use CodeIgniter\Throttle\Throttler;
 use Config\Database;
 use Config\OSPOS;
 use Config\Services;
@@ -163,8 +162,6 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         };
         Services::injectMock('sales_agent_ai_client', $this->ai);
         Services::resetSingle('sales_agent_speech_to_text');
-        // A bucket on this test's own in-memory cache (CIUnitTestCase mocks the cache in setUp).
-        Services::injectMock('throttler', new Throttler(Services::cache()));
 
         $this->maxMessageId = (int) ($this->db->table('sales_agent_messages')->selectMax('sales_agent_message_id')->get()->getRow()->sales_agent_message_id ?? 0);
         $this->maxOrderId   = (int) ($this->db->table('sales_agent_orders')->selectMax('sales_agent_order_id')->get()->getRow()->sales_agent_order_id ?? 0);
@@ -232,7 +229,6 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         config(OSPOS::class)->update_settings();
         Services::resetSingle('sales_agent_ai_client');
         Services::resetSingle('sales_agent_speech_to_text');
-        Services::resetSingle('throttler');
         Factories::reset('libraries');
 
         parent::tearDown();
@@ -410,32 +406,54 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         $this->assertSame(0, $this->ai->calls);
     }
 
+    /**
+     * The per-minute limit is a count of this employee's rows in the last 60 seconds: no cache that
+     * could fall back to `dummy` and let everything through.
+     */
     public function testTheMinuteLimitStopsTheMessageBeforeTheModel(): void
     {
-        $throttler = Services::throttler();
-
-        for ($i = 0; $i < Sales_agent::THROTTLE_CAPACITY; $i++) {
-            $throttler->check(Sales_agent::throttle_key(1), Sales_agent::THROTTLE_CAPACITY, Sales_agent::THROTTLE_SECONDS);
-        }
+        $this->logRows(1, Sales_agent::MAX_PER_MINUTE, 0);
 
         $json = $this->send('message', ['text' => 'dos hamburguesas']);
 
         $this->assertRefused($json, 'throttled', lang('Sales_agent.controller_throttled'));
         $this->assertSame(0, $this->ai->calls);
+        $this->assertSame(Sales_agent::MAX_PER_MINUTE, $this->newMessages(), 'A refused message is not logged.');
+    }
+
+    public function testOneUnderTheMinuteLimitStillGoesThrough(): void
+    {
+        $this->logRows(1, Sales_agent::MAX_PER_MINUTE - 1, 0);
+
+        $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok']);
+        $this->assertSame(1, $this->ai->calls);
     }
 
     /**
-     * The cache has an empty prefix and is shared by every business on the server, where employee ids
-     * repeat: the bucket must be this employee's in THIS business.
+     * Older than a minute, or another employee's: neither counts against this seller's minute.
      */
-    public function testTheThrottleKeyCarriesTheBusinessAndTheEmployee(): void
+    public function testTheMinuteLimitIsThisEmployeesLastMinute(): void
     {
-        $key = Sales_agent::throttle_key(7);
+        $this->logRows(1, Sales_agent::MAX_PER_MINUTE, Sales_agent::MINUTE_SECONDS + 5);
+        $this->logRows(2, Sales_agent::MAX_PER_MINUTE, 0);
 
-        $this->assertStringContainsString(substr(hash('sha256', (string) db_connect()->getDatabase()), 0, 16), $key);
-        $this->assertStringEndsWith('_7', $key);
-        $this->assertNotSame($key, Sales_agent::throttle_key(8));
-        $this->assertDoesNotMatchRegularExpression('/[{}()\/\\\\@:]/', $key, 'The cache refuses these characters in a key.');
+        $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok']);
+        $this->assertSame(1, (int) $this->lastMessage()['employee_id'], 'The row says who sent it.');
+    }
+
+    /**
+     * Every message, typed or said, is counted for the employee who sent it.
+     */
+    public function testTheMinuteLimitCountsVoiceToo(): void
+    {
+        $this->logRows(1, Sales_agent::MAX_PER_MINUTE - 1, 0);
+        $this->trustUploads();
+        $this->upload(self::OGG_HEADER);
+        $this->stt('   ');
+        $this->send('message');
+
+        $this->assertRefused($this->send('message', ['text' => 'dos hamburguesas']), 'throttled');
+        $this->assertSame(0, $this->ai->calls);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1249,6 +1267,28 @@ final class SalesAgentControllerTest extends CIUnitTestCase
     private function lines(int $order_id): array
     {
         return $this->db->table('sales_agent_order_lines')->where('sales_agent_order_id', $order_id)->orderBy('sales_agent_order_line_id')->get()->getResultArray();
+    }
+
+    /**
+     * $count rows of $employee_id, $seconds_ago old, outside any order. Deleted in tearDown (id above
+     * what existed at setUp).
+     */
+    private function logRows(int $employee_id, int $count, int $seconds_ago): void
+    {
+        $rows = [];
+
+        for ($i = 0; $i < $count; $i++) {
+            $rows[] = [
+                'sales_agent_order_id' => 0,
+                'employee_id'          => $employee_id,
+                'seq'                  => 1,
+                'channel'              => 'text',
+                'utterance'            => 'fila de prueba',
+                'created_at'           => date('Y-m-d H:i:s', time() - $seconds_ago),
+            ];
+        }
+
+        $this->db->table('sales_agent_messages')->insertBatch($rows);
     }
 
     private function newMessages(): int

@@ -6,6 +6,7 @@ namespace Tests\Database;
 
 use App\Database\Migrations\Migration_AddSalesAgent;
 use App\Database\Migrations\Migration_AddSalesAgentConfigKeys;
+use App\Database\Migrations\Migration_AddSalesAgentMessageEmployee;
 use App\Database\Migrations\Migration_AddSalesAgentPermission;
 use App\Models\Sales_agent_message;
 use App\Models\Sales_agent_order;
@@ -91,7 +92,43 @@ final class SalesAgentMigrationTest extends CIUnitTestCase
     {
         $this->assertWritable('sales_agent_orders', 'sales_agent_order_id', Migration_AddSalesAgent::WRITABLE_COLUMNS_ORDERS, Sales_agent_order::class);
         $this->assertWritable('sales_agent_order_lines', 'sales_agent_order_line_id', Migration_AddSalesAgent::WRITABLE_COLUMNS_LINES, Sales_agent_order_line::class);
-        $this->assertWritable('sales_agent_messages', 'sales_agent_message_id', Migration_AddSalesAgent::WRITABLE_COLUMNS_MESSAGES, Sales_agent_message::class);
+        $this->assertWritable(
+            'sales_agent_messages',
+            'sales_agent_message_id',
+            array_merge(Migration_AddSalesAgent::WRITABLE_COLUMNS_MESSAGES, Migration_AddSalesAgentMessageEmployee::WRITABLE_COLUMNS_ADDED),
+            Sales_agent_message::class,
+        );
+    }
+
+    /**
+     * The per-minute limit counts one employee's rows of the last minute: the index serves it.
+     */
+    public function testEachMessageSaysWhoSentIt(): void
+    {
+        $field = $this->fieldOf('sales_agent_messages', 'employee_id');
+
+        $this->assertFalse($field->nullable);
+        $this->assertSame('0', (string) $field->default);
+        $this->assertSame(['employee_id', 'created_at'], $this->indexOf('sales_agent_messages', 'idx_employee_created')->fields);
+    }
+
+    /**
+     * down() and up() again leave the table as it was, and running up() twice changes nothing.
+     */
+    public function testTheEmployeeMigrationGoesDownAndUpAgain(): void
+    {
+        $db = Database::connect();
+
+        $this->runQuietly(new Migration_AddSalesAgentMessageEmployee(), 'down');
+        $db->resetDataCache();
+        $this->assertFalse($db->fieldExists('employee_id', 'sales_agent_messages'));
+
+        $this->runQuietly(new Migration_AddSalesAgentMessageEmployee());
+        $this->runQuietly(new Migration_AddSalesAgentMessageEmployee());
+        $db->resetDataCache();
+
+        $this->assertTrue($db->fieldExists('employee_id', 'sales_agent_messages'));
+        $this->assertSame(['employee_id', 'created_at'], $this->indexOf('sales_agent_messages', 'idx_employee_created')->fields);
     }
 
     public function testTheOrderIsFoundByItsSessionTokenAndStatus(): void
@@ -204,6 +241,7 @@ final class SalesAgentMigrationTest extends CIUnitTestCase
         $this->runQuietly(new Migration_AddSalesAgent());
         $this->runQuietly(new Migration_AddSalesAgentConfigKeys());
         $this->runQuietly(new Migration_AddSalesAgentPermission());
+        $this->runQuietly(new Migration_AddSalesAgentMessageEmployee());
 
         foreach ($before as $table => $count) {
             $this->assertSame($count, $db->table($table)->countAllResults(), "Re-running the migrations changed {$table}.");

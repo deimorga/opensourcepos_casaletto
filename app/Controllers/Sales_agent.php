@@ -52,12 +52,14 @@ class Sales_agent extends Secure_Controller
     public const MAX_TEXT_CHARS = 500;
 
     /**
-     * Messages per employee per minute (CodeIgniter's Throttler, a token bucket). A seller dictating at
-     * full speed sends a few a minute; this only stops a stuck key or a script.
+     * Messages per employee per minute. A seller dictating at full speed sends a few a minute; this only
+     * stops a stuck key or a script. Counted in sales_agent_messages, never in a cache: CodeIgniter's
+     * Throttler read and then wrote a cache that can fall back to `dummy` without a word, and then the
+     * limit let everything through.
      */
-    public const THROTTLE_CAPACITY = 20;
+    public const MAX_PER_MINUTE = 20;
 
-    public const THROTTLE_SECONDS = 60;
+    public const MINUTE_SECONDS = 60;
 
     /**
      * Spanish of Latin America, for the speech to text provider (agente-de-ventas.md 6.2).
@@ -82,7 +84,8 @@ class Sales_agent extends Secure_Controller
      *  1. gates and mode, and everything read from the session (the token created if missing);
      *  2. session closed;
      *  3. this employee's lock in this business: one message in flight at a time, or `throttled`;
-     *  4. limits: the business's daily cap and the employee's per-minute one;
+     *  4. limits: the business's daily cap and the employee's per-minute one, both counted in the
+     *     message log (no cache, so neither can fail open);
      *  5. the input: the text, or the recording validated;
      *  6. the log row, BEFORE any provider is called: the limits count it while it is in flight, and a
      *     call that dies half way is still counted;
@@ -335,46 +338,33 @@ class Sales_agent extends Secure_Controller
     }
 
     /**
-     * The business's daily cap and the per-employee-per-minute bucket. Checked after the session is
-     * closed: neither touches it.
+     * The business's daily cap and the employee's per-minute one, both counted in sales_agent_messages.
+     * Checked after the session is closed (neither touches it) and under the employee's lock, so the
+     * count and the row written next are one step for this seller.
      *
      * The daily cap is what the business configured, never above the platform's ceiling
-     * (SALES_AGENT_MAX_DAILY): Sales_agent_gate::daily_limit().
+     * (SALES_AGENT_MAX_DAILY): Sales_agent_gate::daily_limit(). A count that cannot be read stops the
+     * message ("unavailable"): neither limit ever fails open.
      */
     private function check_limits(int $employee_id): ?ResponseInterface
     {
         try {
-            if (model(Sales_agent_message::class)->count_today() >= $this->gate()->daily_limit()) {
+            $messages = model(Sales_agent_message::class);
+
+            if ($messages->count_today() >= $this->gate()->daily_limit()) {
                 return $this->fail('limit_reached');
             }
+
+            if ($messages->count_recent_for_employee($employee_id, self::MINUTE_SECONDS) >= self::MAX_PER_MINUTE) {
+                return $this->fail('throttled');
+            }
         } catch (Throwable $e) {
-            $this->log_failure('tope diario', $e);
+            $this->log_failure('topes', $e);
 
             return $this->fail('unavailable');
         }
 
-        try {
-            if (! service('throttler')->check(self::throttle_key($employee_id), self::THROTTLE_CAPACITY, self::THROTTLE_SECONDS)) {
-                return $this->fail('throttled');
-            }
-        } catch (Throwable $e) {
-            // A broken cache does not stop the till: the daily cap above still bounds the cost.
-            $this->log_failure('límite por minuto', $e);
-        }
-
         return null;
-    }
-
-    /**
-     * The Throttler's bucket for this employee in this business.
-     *
-     * The cache has an EMPTY prefix and is shared by every business on the server, and employee ids
-     * repeat between businesses: without the schema in the key, employee 3 of one business would spend
-     * the bucket of employee 3 of another. Hashed because the cache refuses some characters in a key.
-     */
-    public static function throttle_key(int $employee_id): string
-    {
-        return 'sales_agent_' . substr(hash('sha256', (string) db_connect()->getDatabase()), 0, 16) . '_' . $employee_id;
     }
 
     /**
@@ -508,6 +498,7 @@ class Sales_agent extends Secure_Controller
 
             $message_id = model(Sales_agent_message::class)->log_message([
                 'sales_agent_order_id' => $order_id,
+                'employee_id'          => $admitted['employee_id'],
                 'channel'              => $channel,
                 'utterance'            => $utterance,
             ]);

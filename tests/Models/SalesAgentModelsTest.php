@@ -465,6 +465,36 @@ final class SalesAgentModelsTest extends CIUnitTestCase
         $this->assertSame(['antes'], array_column($this->messages->recent($id, 6, $now), 'utterance'));
     }
 
+    /**
+     * The per-minute limit: this employee's rows in the last $seconds, nobody else's, nothing older.
+     */
+    public function testCountRecentCountsOnlyThisEmployeesLastSeconds(): void
+    {
+        $id       = $this->open();
+        $employee = 2_000_000_001;
+
+        $this->assertSame(0, $this->messages->count_recent_for_employee($employee));
+
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'employee_id' => $employee, 'channel' => 'text', 'utterance' => 'a']);
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'employee_id' => $employee, 'channel' => 'voice', 'utterance' => '']);
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'employee_id' => $employee + 1, 'channel' => 'text', 'utterance' => 'otro']);
+        $old = $this->messages->log_message(['sales_agent_order_id' => $id, 'employee_id' => $employee, 'channel' => 'text', 'utterance' => 'viejo']);
+        $this->db->table('sales_agent_messages')->where('sales_agent_message_id', $old)->update(['created_at' => date('Y-m-d H:i:s', time() - 61)]);
+
+        $this->assertSame(2, $this->messages->count_recent_for_employee($employee, 60));
+        $this->assertSame(3, $this->messages->count_recent_for_employee($employee, 3600));
+    }
+
+    public function testTheEmployeeOfARowIsNeverChangedAfterwards(): void
+    {
+        $id  = $this->open();
+        $row = $this->messages->log_message(['sales_agent_order_id' => $id, 'employee_id' => 5, 'channel' => 'text', 'utterance' => 'a']);
+
+        $this->messages->update_message($row, ['employee_id' => 6, 'model' => 'm']);
+
+        $this->assertSame(5, (int) $this->messages->recent($id)[0]['employee_id']);
+    }
+
     public function testCountTodayCountsOnlyTodaysMessages(): void
     {
         $id     = $this->open();
