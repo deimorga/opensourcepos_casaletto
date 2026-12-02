@@ -81,6 +81,9 @@ final class SalesAgentGateTest extends CIUnitTestCase
         // Every business allowed by the platform, unless a test says otherwise.
         $this->setEnv('SALES_AGENT_TENANTS', '*');
 
+        // has_voice() asks the shared service: none left over from another file.
+        Services::resetSingle('sales_agent_speech_to_text');
+
         // CodeIgniter's MockSession over an ArrayHandler: nothing touches PHP's real session.
         $sessionConfig = config('Session');
         $session       = new MockSession(new ArrayHandler($sessionConfig, '0.0.0.0'), $sessionConfig);
@@ -268,6 +271,35 @@ final class SalesAgentGateTest extends CIUnitTestCase
         $this->assertFalse((new Sales_agent_gate())->has_voice());
 
         $this->setEnv('SALES_AGENT_STT_DRIVER', 'fake');
+        Services::resetSingle('sales_agent_speech_to_text');
+        $this->assertSame(class_exists('App\Libraries\Speech_to_text_fake'), (new Sales_agent_gate())->has_voice());
+    }
+
+    /**
+     * A driver name this install does not know gives no service: no microphone, rather than one that
+     * only ever answers "unavailable".
+     */
+    public function testVoiceIsOffForADriverTheServiceDoesNotKnow(): void
+    {
+        $this->setEnv('SALES_AGENT_STT_DRIVER', 'some-provider-nobody-wrote');
+        Services::resetSingle('sales_agent_speech_to_text');
+
+        $this->assertFalse((new Sales_agent_gate())->has_voice());
+    }
+
+    /**
+     * Whatever the service gives is what counts: an injected provider means voice, whatever the
+     * environment says.
+     */
+    public function testVoiceFollowsTheServiceTheControllerUses(): void
+    {
+        Services::injectMock('sales_agent_speech_to_text', new class () implements Speech_to_text_interface {
+            public function transcribe(string $audio_path, string $mime, string $language, array $hints): array
+            {
+                return ['text' => '', 'provider' => 'doble', 'ms' => 0];
+            }
+        });
+
         $this->assertTrue((new Sales_agent_gate())->has_voice());
     }
 

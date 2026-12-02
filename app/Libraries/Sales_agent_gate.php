@@ -4,6 +4,7 @@ namespace App\Libraries;
 
 use App\Models\Employee;
 use Config\OSPOS;
+use Config\Services;
 use Throwable;
 
 /**
@@ -124,11 +125,22 @@ class Sales_agent_gate
     }
 
     /**
-     * A speech-to-text driver is configured. Without one the panel simply has no microphone.
+     * There is a speech-to-text provider this install can actually use. Without one the panel simply
+     * has no microphone.
+     *
+     * Asked of the same service the controller transcribes with, not of the environment: a driver
+     * name this install does not know (or whose class is missing) gives no service, and a microphone
+     * drawn for it would only ever answer "unavailable".
      */
     public function has_voice(): bool
     {
-        return trim($this->env('SALES_AGENT_STT_DRIVER')) !== '';
+        try {
+            return Services::sales_agent_speech_to_text() !== null;
+        } catch (Throwable $e) {
+            $this->log('has_voice', $e);
+
+            return false;
+        }
     }
 
     /**
