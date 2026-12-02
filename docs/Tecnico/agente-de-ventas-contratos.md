@@ -114,6 +114,9 @@ nadie**. Etiqueta en el formulario de empleados: clave `Sales.agent` en los tres
 | `SALES_AGENT_MODEL` | por defecto `claude-haiku-5-5` | el cliente real |
 | `SALES_AGENT_AI_DRIVER` | vacío o `claude` (real), `fake` (simulado) | `Services::sales_agent_ai_client()` |
 | `SALES_AGENT_STT_DRIVER` | vacío (sin voz), `fake`; el real se agrega al elegir proveedor | `Services::sales_agent_speech_to_text()` |
+| `SALES_AGENT_FAKE_DELAY_MS` | entero, por defecto `0`; solo tiene efecto con un controlador `fake` | `Ai_client_fake` y `Speech_to_text_fake` esperan ese tiempo antes de responder. Sirve para que infraestructura mida en staging una respuesta lenta (20 s) a través del proxy, y para ver el panel esperando |
+
+Tiempos: voz a texto 10 s, modelo 15 s (cada cliente real los aplica a su llamada HTTP).
 
 ## 4. Clases y firmas
 
@@ -348,7 +351,7 @@ class Sales_agent_voice
 `app/Controllers/Sales_agent.php`, extiende `Secure_Controller` con el módulo `sales`. Acciones
 `postMessage`, `postAnswer`, `postEdit`, `postCancel`. Todas responden JSON (§6).
 
-`postMessage`: puertas (`Sales_agent_gate`), tope diario y `Throttler` (la clave lleva el negocio y
+`postMessage`: `set_time_limit(45)` (PHP bajo Apache corta a los 30 s por defecto), puertas (`Sales_agent_gate`), tope diario y `Throttler` (la clave lleva el negocio y
 el empleado), lee de la sesión lo que necesita y crea el testigo, **`session()->close()`**, voz a
 texto si llegó audio, orden de voz si la hay, intérprete, `apply_operations()`, registra el mensaje,
 responde el estado.

@@ -227,7 +227,10 @@ cambian. **No se construye en el piloto.**
 - Sin `temperature` ni `top_p`: los modelos actuales los rechazan.
 - `maxTokens` holgado (4.000): cortar la respuesta a la mitad obliga a repetir la llamada.
 - Tiempo máximo corto y un solo reintento: pasado el límite, el panel dice que el agente no está
-  disponible. Una espera larga en la caja es peor que un «sigue por la caja».
+  disponible. Una espera larga en la caja es peor que un «sigue por la caja». Topes: 10 s para la
+  voz a texto y 15 s para el modelo. PHP bajo Apache corta la petición a los 30 s
+  (`max_execution_time` por defecto; `docker/php/conf.d/zz-casaletto.ini` no lo cambia), así que
+  `sales_agent/message` fija `set_time_limit(45)` para que un reintento no deje una página a medias.
 - `stop_reason` se revisa antes de leer el contenido: `refusal` y `max_tokens` se tratan como fallo
   del mensaje, sin tocar el pedido.
 
@@ -481,6 +484,20 @@ Las claves son de la plataforma (Micronuba), no de cada negocio. Los mensajes de
 con la clave redactada (lección de PLAGIE: la clave de Gemini quedó en texto plano en su tabla de
 uso).
 
+Acordado con infraestructura el 2026-12-02:
+
+- **Una clave para staging y otra para producción**, de Anthropic y del proveedor de voz: se puede
+  revocar una sin tocar la otra. Las de Anthropic salen de un espacio de trabajo propio con tope de
+  gasto mensual y aviso de consumo; ese tope es la vigilancia del riesgo de costo en el piloto.
+- Las claves entran al inventario de secretos de infraestructura, y los dos `.env` del POS están en
+  su copia externa cifrada (diaria, 04:10 UTC): una clave escrita hoy queda respaldada en la copia
+  siguiente.
+- `scripts/set-env-secret.sh` no deja copia de respaldo: escribe en un temporal `.env.XXXXXX` (600)
+  dentro de la carpeta y lo mueve sobre `.env`. Solo un proceso matado a la fuerza a mitad de camino
+  dejaría ese temporal.
+- Las peticiones del agente van por `POST`, con los datos en el cuerpo: el registro de acceso del
+  proxy guarda la dirección completa con sus parámetros, y ahí no debe ir nada.
+
 No hay proceso de fondo nuevo: todo ocurre dentro de la petición web. No se agrega ningún servicio
 al compose.
 
@@ -529,8 +546,15 @@ pequeño, y el modo rápido de pago. Elegir entre ellas es decisión del dueño 
 - **Aislamiento entre negocios:** la carta se arma con la conexión del negocio de la petición; no
   hay caché de carta compartida entre negocios en el servidor. La caché de la API se indexa por el
   contenido exacto del prefijo.
-- **Qué sale del servidor:** a Anthropic, la carta, lo dicho y el pedido propuesto; al proveedor de
-  voz, el clip de audio. No van datos de clientes: el piloto no elige cliente.
+- **Qué sale del servidor:** a Anthropic, la carta del negocio (id, nombre, categoría, precio,
+  unidad y código de cada producto vendible), lo que el vendedor escribió o la transcripción de lo que
+  dijo, los últimos mensajes del pedido y el pedido propuesto. Al proveedor de voz, el clip de audio y
+  los nombres de la carta como vocabulario. **No salen** datos de clientes (el piloto no elige
+  cliente), nombres de empleados, existencias ni ventas.
+- **Transporte:** HTTPS hasta el servidor con el certificado comodín de Let's Encrypt que pone
+  Traefik. El POS **no** pasa por el proxy de Cloudflare (solo DNS): ninguna regla de Cloudflare lo
+  protege ni lo limita. Medido por infraestructura el 2026-12-02: un POST de 1 MB llega entero, y la
+  salida desde el contenedor a Anthropic y a los tres proveedores de voz está abierta.
 - **El audio no se guarda.** La transcripción sí, ligada al empleado. La voz de un empleado es un
   dato personal (Ley 1581 de 2012): conviene informarlo al personal (funcional §6.4). Las
   condiciones de retención de cada proveedor se revisan al elegirlo.
