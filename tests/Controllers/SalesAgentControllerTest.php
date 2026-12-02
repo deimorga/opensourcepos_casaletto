@@ -155,12 +155,12 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         $this->maxMessageId = (int) ($this->db->table('sales_agent_messages')->selectMax('sales_agent_message_id')->get()->getRow()->sales_agent_message_id ?? 0);
         $this->maxOrderId   = (int) ($this->db->table('sales_agent_orders')->selectMax('sales_agent_order_id')->get()->getRow()->sales_agent_order_id ?? 0);
 
-        $_FILES = [];
+        service('superglobals')->setFilesArray([]);
     }
 
     protected function tearDown(): void
     {
-        $_FILES = [];
+        service('superglobals')->setFilesArray([]);
 
         foreach ($this->tempFiles as $file) {
             @unlink($file);
@@ -563,7 +563,8 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         file_put_contents($path, $bytes);
         $this->tempFiles[] = $path;
 
-        $_FILES = ['audio' => ['name' => 'order.ogg', 'type' => 'audio/ogg', 'tmp_name' => $path, 'error' => UPLOAD_ERR_OK, 'size' => strlen($bytes)]];
+        // Through the Superglobals service: FileCollection reads uploads from there, not from $_FILES.
+        service('superglobals')->setFilesArray(['audio' => ['name' => 'order.ogg', 'type' => 'audio/ogg', 'tmp_name' => $path, 'error' => UPLOAD_ERR_OK, 'size' => strlen($bytes)]]);
 
         return $path;
     }
