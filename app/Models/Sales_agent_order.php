@@ -17,7 +17,17 @@ use CodeIgniter\Model;
  */
 class Sales_agent_order extends Model
 {
-    public const STATUS_OPEN      = 'open';
+    public const STATUS_OPEN = 'open';
+
+    /**
+     * Claimed by one approval that is loading it into the account right now (claim_for_apply()).
+     * It goes on to `applied`, or back to `open` if the load or the tab's save fails. An order left
+     * here -- the request died halfway, or recording `applied` failed after the account was already
+     * saved -- is never offered again: get_open() does not return it, and the seller dictates it
+     * anew. Offering it again could load it into the account twice.
+     */
+    public const STATUS_APPLYING = 'applying';
+
     public const STATUS_APPLIED   = 'applied';
     public const STATUS_CANCELLED = 'cancelled';
     public const STATUS_EXPIRED   = 'expired';
@@ -81,6 +91,9 @@ class Sales_agent_order extends Model
      *
      * Expires lazily: an order untouched for EXPIRY_MINUTES is marked expired here, on the way in,
      * and null is answered. There is no job that does it, on purpose (nothing runs in the host).
+     *
+     * Only `open`: an order in STATUS_APPLYING is being (or may already have been) loaded into the
+     * account and is never offered again.
      */
     public function get_open(string $session_token_hash): ?array
     {
@@ -149,6 +162,35 @@ class Sales_agent_order extends Model
                 'next_question_id'  => $next_question_id,
                 'updated_at'        => date('Y-m-d H:i:s'),
             ]);
+    }
+
+    /**
+     * Takes the order for one approval, atomically: open -> applying, only if it is still open and
+     * belongs to this session token. True when this call took it. Two approvals of the same order
+     * arriving together (a double tap, an F5, two tabs) cannot both get true, so it cannot be loaded
+     * into the account twice.
+     */
+    public function claim_for_apply(int $order_id, string $session_token_hash): bool
+    {
+        $this->db->table($this->table)
+            ->where($this->primaryKey, $order_id)
+            ->where('status', self::STATUS_OPEN)
+            ->where('session_token_hash', $session_token_hash)
+            ->update(['status' => self::STATUS_APPLYING, 'updated_at' => date('Y-m-d H:i:s')]);
+
+        return $this->db->affectedRows() === 1;
+    }
+
+    /**
+     * The approval that claimed the order did not load it (a line failed, the tab could not be
+     * saved): applying -> open, so the seller can approve it again. Only from applying.
+     */
+    public function release_claim(int $order_id): void
+    {
+        $this->db->table($this->table)
+            ->where($this->primaryKey, $order_id)
+            ->where('status', self::STATUS_APPLYING)
+            ->update(['status' => self::STATUS_OPEN, 'updated_at' => date('Y-m-d H:i:s')]);
     }
 
     /**

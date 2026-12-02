@@ -2760,8 +2760,10 @@ class Sales extends Secure_Controller
             }
 
             if (!$saved) {
-                // The tab in the database never got the order: neither does the cart on screen.
+                // The tab in the database never got the order: neither does the cart on screen, and
+                // the order is open again to approve (apply() left it claimed, `applying`).
                 $this->sale_lib->set_cart($before);
+                $register->release($order_id);
 
                 return $this->_reload(['error' => lang('Sales_agent.apply_save_failed')]);
             }

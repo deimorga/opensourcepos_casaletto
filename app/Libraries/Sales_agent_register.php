@@ -62,6 +62,14 @@ class Sales_agent_register
      *                     new prices so the panel shows them, and the seller approves again
      *  add_failed         a line could not go in (the cart is as it was), or anything threw
      *
+     * Once every check passes, the order is CLAIMED atomically (Sales_agent_order::claim_for_apply(),
+     * open -> applying) before the cart is touched; an approval that finds it already taken answers
+     * not_open. When the load fails the claim is released (back to open). When it succeeds the order
+     * stays `applying` and the CALLER finishes it: mark_applied() once the account is saved, or
+     * release() if saving the tab failed. If neither happens -- the request died, or recording
+     * `applied` failed -- the order stays `applying` and is never offered again: the price of that
+     * rare case is dictating it anew, never loading it twice.
+     *
      * `warnings` are the register's stock warnings of what was added, one per product, with its
      * name. `order` is the order with its `lines`, or null when there is none to show.
      *
@@ -71,8 +79,9 @@ class Sales_agent_register
      */
     public function apply(Sale_lib $sale_lib, int $order_id, array $context): array
     {
-        $order  = null;
-        $before = null;
+        $order   = null;
+        $before  = null;
+        $claimed = false;
 
         try {
             $order = $this->own_order($order_id, (string) ($context['session_token_hash'] ?? ''));
@@ -93,10 +102,18 @@ class Sales_agent_register
                 return self::result('price_changed', $order);
             }
 
-            $before        = $sale_lib->get_cart();
-            $item_location = (int) ($context['item_location'] ?? 0);
-            $adder         = new Register_line_adder();
-            $options       = [
+            // Taken for this approval before the cart is touched. Another approval of the same order
+            // that got here first -- or one already finished -- leaves nothing to take.
+            if (! model(Sales_agent_order::class)->claim_for_apply($order_id, (string) $context['session_token_hash'])) {
+                return self::result('not_open', $order);
+            }
+
+            $claimed         = true;
+            $order['status'] = Sales_agent_order::STATUS_APPLYING;
+            $before          = $sale_lib->get_cart();
+            $item_location   = (int) ($context['item_location'] ?? 0);
+            $adder           = new Register_line_adder();
+            $options         = [
                 'include_deleted'    => false,
                 'discount'           => (string) ($context['discount'] ?? '0'),
                 'discount_type'      => (int) ($context['discount_type'] ?? PERCENT),
@@ -110,6 +127,8 @@ class Sales_agent_register
 
                 if (! $sellable || ! $adder->add($sale_lib, (int) $line['item_id'], $quantity, $item_location, $options)) {
                     $sale_lib->set_cart($before);
+                    $this->release($order_id);
+                    $order['status'] = Sales_agent_order::STATUS_OPEN;
 
                     return self::result('add_failed', $order);
                 }
@@ -129,14 +148,33 @@ class Sales_agent_register
                 }
             }
 
+            if ($claimed) {
+                $this->release($order_id);
+            }
+
             return self::result('add_failed', $order);
+        }
+    }
+
+    /**
+     * The approval that apply() answered ok for did not reach the account after all -- the tab
+     * could not be saved and the cart was put back: the order is open again, to approve again.
+     * Only an order in STATUS_APPLYING is touched.
+     */
+    public function release(int $order_id): void
+    {
+        try {
+            model(Sales_agent_order::class)->release_claim($order_id);
+        } catch (Throwable $e) {
+            $this->log('release', $order_id, $e);
         }
     }
 
     /**
      * The order went into the account. $sale_id when the sale is already known (a real table,
      * autosaved); null when the cart lives only in the session and the sale is linked on
-     * completion (link_sale()). Anything but `voice` is recorded as `button`.
+     * completion (link_sale()). Anything but `voice` is recorded as `button`. If this fails the
+     * order stays `applying`, which is never offered again (see apply()).
      */
     public function mark_applied(int $order_id, string $approved_via, ?int $sale_id): void
     {

@@ -260,7 +260,80 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $cart = $this->seedCart();
 
         $this->assertRefused('add_failed', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order), 'The claim was given back.');
+
+        // Approvable again: once the product can be sold, the same order loads.
+        $this->db->table('items')->where('item_id', $deleted)->update(['deleted' => 0]);
+        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok']);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Claimed once: never loaded twice
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Two approvals of the same order one after the other: only the first loads it.
+     */
+    public function testTwoApprovalsOfTheSameOrderLoadItOnce(): void
+    {
+        $item  = $this->makeItem('dos veces', '10.00');
+        $order = $this->makeOrder([[$item, '1', '10.00']]);
+
+        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok']);
+        $this->assertSame(Sales_agent_order::STATUS_APPLYING, $this->orderStatus($order));
+        $cart = $this->saleLib->get_cart();
+
+        $this->assertRefused('not_open', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        $this->assertSame(0, bccomp($this->quantities()[$item], '1', 3), 'Loaded once.');
+    }
+
+    /**
+     * The claim itself: two approvals that both passed the checks at the same moment cannot both
+     * take the order, and another session cannot take it at all.
+     */
+    public function testOnlyOneClaimTakesTheOrder(): void
+    {
+        $item   = $this->makeItem('reclamo', '10.00');
+        $order  = $this->makeOrder([[$item, '1', '10.00']]);
+        $orders = model(Sales_agent_order::class, false);
+
+        $this->assertFalse($orders->claim_for_apply($order, self::OTHER_HASH), 'Not another session\'s.');
+        $this->assertTrue($orders->claim_for_apply($order, self::HASH));
+        $this->assertFalse($orders->claim_for_apply($order, self::HASH), 'Already taken.');
+    }
+
+    /**
+     * Loaded, but recording `applied` never happened (it failed, or the request died): the order
+     * stays claimed and is never offered or approved again -- the seller dictates it anew.
+     */
+    public function testAnOrderLeftClaimedIsNeverOfferedOrApprovedAgain(): void
+    {
+        $item  = $this->makeItem('a medias', '10.00');
+        $order = $this->makeOrder([[$item, '1', '10.00']]);
+
+        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok']);
+
+        $this->assertNull(model(Sales_agent_order::class, false)->get_open(self::HASH), 'Not offered in the panel.');
+        $this->assertSame('not_open', $this->register->apply($this->saleLib, $order, $this->context())['error']);
+    }
+
+    /**
+     * The caller could not save the tab and gives the claim back: open, and approvable again.
+     */
+    public function testReleasingTheClaimOpensTheOrderAgain(): void
+    {
+        $item  = $this->makeItem('devuelto', '10.00');
+        $order = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok']);
+
+        $this->register->release($order);
+
         $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order));
+        $this->assertSame($order, (int) model(Sales_agent_order::class, false)->get_open(self::HASH)['sales_agent_order_id']);
+
+        $this->register->mark_applied($order, 'button', null);
+        $this->register->release($order);
+        $this->assertSame(Sales_agent_order::STATUS_APPLIED, $this->orderStatus($order), 'Only a claimed order is released.');
     }
 
     public function testAQuantityThatIsNotAPositiveNumberIsNotLoaded(): void
