@@ -55,6 +55,7 @@ return [
     'controller_bad_audio'     => 'The recording could not be read. Try again or type it.',
     'controller_wrong_mode'    => 'The agent only builds sales: switch the register to Sale to use it.',
     'controller_not_found'     => 'There is no open order on this register any more. Dictate or type a new one.',
+    'controller_not_open'      => 'The order is being loaded or is no longer open.',
     'controller_rejected'      => 'That change could not be made. Check the order.',
     'controller_bad_quantity'  => 'The quantity is not valid. Type it in numbers, for example 2 or 0.735.',
 

@@ -159,9 +159,10 @@ class Sales_agent extends Secure_Controller
             }
 
             $applied = $orders->answer_question($order_id, $question_id, $item_id, $quantity);
+            $reason  = $orders->last_error();
             $state   = $orders->state($order_id, $admitted['context']);
 
-            return $applied ? $this->ok($state) : $this->fail('rejected', $state);
+            return $applied ? $this->ok($state) : $this->refused_change($reason, $state);
         });
     }
 
@@ -196,9 +197,10 @@ class Sales_agent extends Secure_Controller
             $applied = bccomp($quantity, '0', 3) === 0
                 ? $orders->remove_line($order_id, $line_id)
                 : $orders->set_line_quantity($order_id, $line_id, $quantity);
-            $state = $orders->state($order_id, $admitted['context']);
+            $reason = $orders->last_error();
+            $state  = $orders->state($order_id, $admitted['context']);
 
-            return $applied ? $this->ok($state) : $this->fail('rejected', $state);
+            return $applied ? $this->ok($state) : $this->refused_change($reason, $state);
         });
     }
 
@@ -701,6 +703,13 @@ class Sales_agent extends Secure_Controller
             return $this->fail('unavailable');
         }
 
+        // The order was approved between reading it and writing to it (it is being loaded, `applying`):
+        // apply_operations() threw everything away. The seller is told that, in the same words as a
+        // refused edit, and not the model's message about lines that were never added.
+        if (in_array(Sales_agent_orders::REASON_NOT_OPEN, array_column($rejected, 'reason'), true)) {
+            return $this->ok($state, $utterance, lang('Sales_agent.controller_not_open'));
+        }
+
         return $this->ok($state, $utterance, $this->compose_message($orders, (string) $result['message'], $all_rejected));
     }
 
@@ -832,6 +841,20 @@ class Sales_agent extends Secure_Controller
             'no_ai'     => $this->fail('unavailable', null, lang('Sales_agent.gate_no_ai')),
             'no_tables' => $this->fail('unavailable', null, lang('Sales_agent.gate_no_tables')),
             default     => $this->fail('unavailable'),
+        };
+    }
+
+    /**
+     * A change to the order that Sales_agent_orders refused, told by its reason (last_error()): a
+     * quantity the product cannot be sold in is `bad_quantity` (a fraction of a product sold by the
+     * unit included), an order being loaded or no longer open is `not_open`, anything else `rejected`.
+     */
+    private function refused_change(string $reason, ?array $state): ResponseInterface
+    {
+        return match ($reason) {
+            Sales_agent_orders::REASON_BAD_QUANTITY => $this->fail('bad_quantity', $state),
+            Sales_agent_orders::REASON_NOT_OPEN     => $this->fail('not_open', $state),
+            default                                 => $this->fail('rejected', $state),
         };
     }
 

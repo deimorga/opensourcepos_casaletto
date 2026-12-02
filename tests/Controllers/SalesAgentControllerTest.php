@@ -8,6 +8,7 @@ use App\Controllers\Sales_agent;
 use App\Libraries\Ai_client_exception;
 use App\Libraries\Ai_client_interface;
 use App\Libraries\Sales_agent_gate;
+use App\Libraries\Sales_agent_orders;
 use App\Libraries\Sales_agent_voice;
 use App\Libraries\Speech_to_text_exception;
 use App\Libraries\Speech_to_text_fake;
@@ -1037,6 +1038,58 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         $this->assertSame($before, $this->lines($order_id));
     }
 
+    /**
+     * A product sold by the unit cannot take a fraction: the order refuses it with `bad_quantity`, and
+     * the seller is told the quantity is not valid, not just "rejected".
+     */
+    public function testAFractionOfAProductSoldByTheUnitIsABadQuantity(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+        $before   = $this->lines($order_id);
+
+        $json = $this->send('edit', ['line_id' => (string) $before[0]['sales_agent_order_line_id'], 'quantity' => '1,5']);
+
+        $this->assertRefused($json, 'bad_quantity', lang('Sales_agent.controller_bad_quantity'));
+        $this->assertNotNull($json['state'], 'The order comes back so the panel can redraw it.');
+        $this->assertSame($before, $this->lines($order_id));
+    }
+
+    /**
+     * The seller approved between the panel's read and this edit: the order is being loaded
+     * (`applying`) and the edit is refused as `not_open`, with its own words.
+     */
+    public function testAnEditWhileTheOrderIsBeingLoadedIsNotOpen(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+        $before   = $this->lines($order_id);
+        $this->approveJustBeforeWriting();
+
+        $json = $this->send('edit', ['line_id' => (string) $before[0]['sales_agent_order_line_id'], 'quantity' => '3']);
+
+        $this->assertRefused($json, 'not_open', lang('Sales_agent.controller_not_open'));
+        $this->assertSame($before, $this->lines($order_id));
+        $this->assertSame(Sales_agent_order::STATUS_APPLYING, $this->db->table('sales_agent_orders')->where('sales_agent_order_id', $order_id)->get()->getRow()->status);
+    }
+
+    /**
+     * Same race for a dictated message: the model's lines are all thrown away (`not_open`), and the
+     * message says so in the same words, not the model's.
+     */
+    public function testAMessageWhileTheOrderIsBeingLoadedSaysSo(): void
+    {
+        $order_id = $this->openOrderWithABurger();
+        $before   = $this->lines($order_id);
+        $burger   = (int) $before[0]['item_id'];
+        $this->approveJustBeforeWriting();
+        $this->ai->queue[] = ['operations' => [['op' => 'add', 'item_id' => $burger, 'quantity' => '2', 'heard' => 'dos más']], 'message' => 'Listo, agregué dos.'];
+
+        $json = $this->send('message', ['text' => 'dos hamburguesas más']);
+
+        $this->assertSame(lang('Sales_agent.controller_not_open'), $json['message']);
+        $this->assertSame($before, $this->lines($order_id));
+        $this->assertStringContainsString('not_open', (string) $this->lastMessage()['rejected_ops']);
+    }
+
     public function testCancelClosesTheOrder(): void
     {
         $order_id = $this->openOrderWithABurger();
@@ -1309,6 +1362,36 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         }
 
         $this->db->table('sales_agent_messages')->insertBatch($rows);
+    }
+
+    /**
+     * The approval wins the race: the order turns `applying` right after the controller found it open,
+     * just before the change is written. The real Sales_agent_orders does the rest.
+     */
+    private function approveJustBeforeWriting(): void
+    {
+        Factories::injectMock('libraries', Sales_agent_orders::class, new class () extends Sales_agent_orders {
+            public function set_line_quantity(int $order_id, int $line_id, string $quantity): bool
+            {
+                $this->to_applying($order_id);
+
+                return parent::set_line_quantity($order_id, $line_id, $quantity);
+            }
+
+            public function apply_operations(int $order_id, array $operations): array
+            {
+                $this->to_applying($order_id);
+
+                return parent::apply_operations($order_id, $operations);
+            }
+
+            private function to_applying(int $order_id): void
+            {
+                db_connect()->table('sales_agent_orders')
+                    ->where('sales_agent_order_id', $order_id)
+                    ->update(['status' => Sales_agent_order::STATUS_APPLYING]);
+            }
+        });
     }
 
     private function newMessages(): int
