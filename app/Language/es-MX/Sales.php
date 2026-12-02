@@ -282,4 +282,6 @@ return [
     "no_open_cashup"        => "No hay un turno de caja abierto. Abra el turno en Turnos para poder cobrar.",
     "no_open_cashup_banner" => "No hay un turno de caja abierto: no se puede cobrar hasta abrirlo.",
     "open_cashup_link"      => "Abrir el turno en Turnos",
+    // Etiqueta del subpermiso sales_agent en el formulario de empleados (2026-12-02)
+    "agent"                 => "Agente de ventas",
 ];

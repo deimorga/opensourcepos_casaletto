@@ -2,7 +2,10 @@
 
 namespace Config;
 
+use App\Libraries\Ai_client_exception;
+use App\Libraries\Ai_client_interface;
 use App\Libraries\MY_Language;
+use App\Libraries\Speech_to_text_interface;
 use Locale;
 use HTMLPurifier;
 use HTMLPurifier_Config;
@@ -59,6 +62,54 @@ class Services extends BaseService
         $locale = $locale ?: $requestLocale;
 
         return new MY_Language($locale);
+    }
+
+    /**
+     * The model behind the sales agent. `fake` is the simulated one (staging and tests); anything
+     * else is the real client. The class is resolved by name and checked: the implementations are
+     * separate files, and an install that lacks one must fail with the agent's own exception, which
+     * the controller already turns into "unavailable".
+     *
+     * Tests inject a double with Services::injectMock('sales_agent_ai_client', $double).
+     *
+     * @throws Ai_client_exception
+     */
+    public static function sales_agent_ai_client(bool $getShared = true): Ai_client_interface
+    {
+        if ($getShared) {
+            return static::getSharedInstance('sales_agent_ai_client');
+        }
+
+        $driver = strtolower(trim((string) env('SALES_AGENT_AI_DRIVER', '')));
+        $class  = $driver === 'fake' ? 'App\Libraries\Ai_client_fake' : 'App\Libraries\Ai_client_claude';
+
+        if (! class_exists($class)) {
+            throw new Ai_client_exception('The sales agent model client is not installed.');
+        }
+
+        return new $class();
+    }
+
+    /**
+     * Speech to text for the sales agent, or null when voice is off: no driver configured, a driver
+     * this install does not know, or one whose class is missing. Voice is optional, so none of those
+     * is an error.
+     */
+    public static function sales_agent_speech_to_text(bool $getShared = true): ?Speech_to_text_interface
+    {
+        if ($getShared) {
+            return static::getSharedInstance('sales_agent_speech_to_text');
+        }
+
+        $driver = strtolower(trim((string) env('SALES_AGENT_STT_DRIVER', '')));
+
+        if ($driver !== 'fake') {
+            return null;
+        }
+
+        $class = 'App\Libraries\Speech_to_text_fake';
+
+        return class_exists($class) ? new $class() : null;
     }
 
     private static HTMLPurifier $htmlPurifier;
