@@ -15,6 +15,18 @@ return [
     'gate_no_tables'     => 'The sales agent is not ready yet: the system is still being updated.',
 
     // --- orders ---
+    // What the seller sees for each discarded operation. {0} is what was heard; {1}, the line limit.
+    'orders_unnamed'                 => 'that product',
+    'orders_rejected_unknown_item'   => 'I could not find “{0}” on the menu.',
+    'orders_rejected_not_orderable'  => '“{0}” cannot be sold right now.',
+    'orders_rejected_bad_line'       => 'I could not find that line in the order: check “{0}”.',
+    'orders_rejected_bad_question'   => 'That question is no longer in the order: check “{0}”.',
+    'orders_rejected_bad_quantity'   => 'I did not understand the quantity of “{0}”.',
+    'orders_rejected_too_many_lines' => 'The order already has the maximum ({1}) and “{0}” does not fit.',
+    'orders_rejected_malformed'      => 'I could not interpret “{0}”.',
+    'orders_rejected_not_open'       => 'That order is no longer open.',
+    'orders_total_unavailable'       => 'The total could not be worked out: check the order.',
+    'orders_unusual_quantity'        => 'Unusual quantity: please check it.',
 
     // --- apply ---
 
