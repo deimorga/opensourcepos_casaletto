@@ -1623,6 +1623,13 @@ class Sale_lib
     }
 
     /**
+     * The register's stock warning for an item already resolved to its id.
+     *
+     * Every caller hands over an item_id -- the one add_item() resolved and wrote back, or a cart
+     * line's -- never what the cashier typed. So it is looked up as an id (Item::id_token()), not
+     * through the printed-code-first rule: the quantities below were always read by id, and the
+     * type and reorder level came from whichever product carried that number as its code.
+     *
      * @param int $item_id
      * @param int $item_location
      * @return string
@@ -1631,7 +1638,13 @@ class Sale_lib
     {
         // Make sure item exists
         if ($item_id != -1) {    // TODO: !== ?.  Also Replace -1 with a constant
-            $item_info = $this->item->get_info_by_id_or_number($item_id);
+            $item_info = $this->item->get_info_by_id_or_number(Item::id_token($item_id));
+
+            // No such id: no warning. Read by code first, a value with no item behind its id could
+            // still find one; now it cannot, and reading a property of '' would end the request.
+            if (!is_object($item_info)) {
+                return '';
+            }
 
             if ($item_info->stock_type == HAS_STOCK) {    // TODO: === ?
                 $item_quantity = $this->item_quantity->get_item_quantity($item_id, $item_location)->quantity;
@@ -1867,10 +1880,15 @@ class Sale_lib
                 }
             }
 
-            $result &= $this->add_item($item_kit_item['item_id'], $item_location, $component_quantity, $discount, $discount_type, PRICE_MODE_KIT, $kit_price_option, $kit_print_option);
+            // The component's id travels marked, as Item::id_token(): add_item() reads a bare number as
+            // a printed code first, and a component whose id was another product's code brought that
+            // other product into every sale of the kit. add_item() rewrites the token into the id it
+            // resolved (or NEW_ENTRY), which is what out_of_stock() is then asked about.
+            $component_id = Item::id_token($item_kit_item['item_id']);
+            $result &= $this->add_item($component_id, $item_location, $component_quantity, $discount, $discount_type, PRICE_MODE_KIT, $kit_price_option, $kit_print_option);
 
             if ($stock_warning == null) {
-                $stock_warning = $this->out_of_stock($item_kit_item['item_id'], $item_location);
+                $stock_warning = $this->out_of_stock((int) $component_id, $item_location);
             }
         }
 
