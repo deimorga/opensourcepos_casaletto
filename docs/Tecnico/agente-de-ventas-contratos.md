@@ -365,6 +365,7 @@ responde el estado.
   "order_id": 12,
   "status": "open",
   "dinner_table_id": 5,
+  "dinner_table_name": "Mesa 4",
   "matches_account": true,
   "lines": [
     {"line_id": 7, "item_id": 123, "name": "Hamburguesa clásica", "quantity": "2",
@@ -384,6 +385,8 @@ responde el estado.
 }
 ```
 
+- `dinner_table_name`: el nombre de la cuenta para la que se armó el pedido (el que muestra la barra
+  de pestañas de la caja), para que el aviso de «este pedido es de otra cuenta» diga cuál.
 - `can_apply` es verdadero con al menos una línea, sin preguntas `choice` ni `weight` abiertas (las
   `not_found` no bloquean: son avisos que el vendedor descarta) y con `matches_account`.
 - Los `*_display` los formatea el servidor con los ayudantes de la aplicación (`to_currency()`,
@@ -402,9 +405,20 @@ responde el estado.
   misma acción que el botón.
 - `error`: `disabled`, `no_permission`, `limit_reached`, `throttled`, `unavailable`, `empty`,
   `too_long`, `bad_audio`, `wrong_mode`. El `message` ya viene traducido.
-- Peticiones: `sales_agent/message` recibe `text` **o** el archivo `audio`; `sales_agent/answer`
-  recibe `question_id`, `item_id`, `quantity`; `sales_agent/edit` recibe `line_id` y `quantity`
-  (`0` quita la línea); `sales_agent/cancel` no recibe nada.
+- Peticiones (lo que envía el panel ya construido):
+  - `sales_agent/message`: `text`, **o** un `FormData` con el archivo `audio` (nombre `order.webm`,
+    `.ogg` o `.m4a`) y el campo CSRF.
+  - `sales_agent/answer`: `question_id`, `item_id`, `quantity`. **Un campo vacío (`''`) es nulo**:
+    elegir un candidato manda `item_id` y `quantity=''`; dar un peso manda `item_id=''` y la
+    cantidad; omitir (o descartar un «no encontrado») manda los dos vacíos.
+  - `sales_agent/edit`: `line_id` y `quantity` (`'0'` quita la línea).
+  - `sales_agent/cancel`: nada.
+  - `sales/agentApply`: formulario clásico con `order_id`, `approved_via` (`button` o `voice`),
+    `request_token` y el campo CSRF.
+- **Las cantidades llegan como las teclea el vendedor**, en formato local («0,735» o «0.735»). Se
+  leen con `Sale_lib::normalize_weight_input()`, como lo que teclea el cajero en la caja; **nunca con
+  `parse_decimals()`/`parse_quantity()`**, que con `number_locale = es_CO` toman el punto como
+  separador de miles y convierten «0.735» en 735 (`Sales.php` ~836). Null → cantidad inválida.
 - CSRF: el mecanismo de `partial/header_js.php`. En la subida de audio (`FormData`) el panel agrega
   el testigo a mano con `csrf_form_base()`.
 
