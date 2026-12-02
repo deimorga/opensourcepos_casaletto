@@ -349,6 +349,28 @@ reenviaría el formulario y cargaría el pedido dos veces.
 5. **La cuenta en pantalla es la del pedido** (`Sale_lib::get_dinner_table()` contra
    `dinner_table_id`). Si no, no se carga: se avisa (§3.8 del funcional).
 6. **Los precios no cambiaron** desde que se mostraron (§7.3).
+7. **Reclamo atómico** (`claim_for_apply()`: `UPDATE … SET status='applying' WHERE status='open'`
+   y de esta sesión; solo sigue si afectó una fila). Ni un F5 ni dos clics cargan dos veces.
+8. **El pedido es el que el vendedor vio.** El estado lleva una huella (`version`: SHA-256 de las
+   líneas `line_id:item_id:cantidad:precio_mostrado` y de las preguntas abiertas) y el formulario
+   de aprobar la devuelve como `order_version`. Después del reclamo se releen las líneas y se
+   recalcula: si no coincide (un mensaje lento agregó algo después de que la pantalla se redibujó,
+   u otra pestaña lo cambió), se libera el pedido y se responde `changed` sin tocar la cuenta. Sin
+   huella no se carga nada. Se carga exactamente lo releído.
+
+Al terminar, `mark_applied()` pasa `applying → applied` (condicional). Si el autoguardado de la mesa
+falla, `release()` lo devuelve a `open`. Un pedido que se queda en `applying` (proceso muerto) no se
+vuelve a ofrecer: el vendedor lo dicta de nuevo.
+
+**Toda escritura sobre un pedido** (operaciones del modelo, respuestas, ediciones, cancelación)
+corre dentro de una transacción que primero bloquea la fila del pedido (`SELECT … FOR UPDATE`,
+`Sales_agent_order::write_while_open()`) y comprueba que siga `open`. Un mensaje que llega mientras
+el pedido se carga recibe `not_open`.
+
+**Cantidades:** se leen con `Sale_lib::normalize_weight_input()` («0,735» y «0.735» son lo mismo;
+`parse_decimals()` con `es_CO` convertiría «0.735» en 735). Un producto que **no** se vende por peso
+solo acepta cantidades enteras: «1,5» de una hamburguesa se rechaza, porque con cero decimales se
+mostraría «2» y se cargaría 1,5. Tope de 100.000 por línea.
 
 ### 7.3 Todo o nada
 
@@ -469,11 +491,24 @@ muestra apagado con una línea que lo explica.
   por prefijo.
 - **No se concede a nadie** en la migración. Después del despliegue hay que correr
   `php spark platform:support-employee`.
-- **Tope de uso:** `sales_agent_daily_limit` (mensajes por día y por negocio), y un límite por
-  empleado y minuto con el `Throttler` de CodeIgniter. Al llegar al tope, el panel lo dice y la caja
-  sigue.
-- **Quién puede encender el interruptor** (cada negocio o solo la plataforma) es una decisión
-  abierta del dueño (funcional §6.1). El diseño admite las dos.
+- **Qué negocios pueden usarlo lo decide la plataforma**, no cada negocio (corrección de la
+  revisión de seguridad, 2026-12-02): la clave de Anthropic y su tope de gasto son uno para todos, y
+  un negocio que lo encendiera y subiera su tope gastaría por todos. Variable `SALES_AGENT_TENANTS`:
+  nombres de esquema separados por comas, `*` = todos, vacía = ninguno. Producción trae por defecto
+  solo `ospos` (Casaletto, el piloto); staging, `*`. Fuera de la lista, `status()` responde
+  `disabled` y la pestaña de Configuración lo avisa. El interruptor de cada negocio sigue existiendo
+  dentro de lo que la plataforma permite.
+- **Topes de uso:**
+  - Diario por negocio: `sales_agent_daily_limit` (Configuración, por defecto 300), recortado por el
+    techo de la plataforma `SALES_AGENT_MAX_DAILY` (por defecto 300).
+  - **Una petición a la vez por empleado y negocio:** `GET_LOCK` de MySQL sin espera; si otra
+    está en curso, `throttled`.
+  - 20 mensajes por minuto por empleado, contados en `sales_agent_messages` (columna
+    `employee_id`), no con el `Throttler`: su caché de archivos cae a `dummy` sin avisar si no
+    puede escribir, y el límite quedaría abierto.
+  - La fila del mensaje se escribe **antes** de llamar a cualquier proveedor, así que los topes
+    cuentan también las llamadas en curso, las transcripciones vacías y las órdenes de voz.
+  - Al llegar a un tope, el panel lo dice y la caja sigue.
 
 ## 10. Configuración y secretos
 
@@ -560,15 +595,22 @@ pequeño, y el modo rápido de pago. Elegir entre ellas es decisión del dueño 
 - **Qué sale del servidor:** a Anthropic, la carta del negocio (id, nombre, categoría, precio,
   unidad y código de cada producto vendible), lo que el vendedor escribió o la transcripción de lo que
   dijo, los últimos mensajes del pedido y el pedido propuesto. Al proveedor de voz, el clip de audio y
-  los nombres de la carta como vocabulario. **No salen** datos de clientes (el piloto no elige
-  cliente), nombres de empleados, existencias ni ventas.
+  los nombres de la carta como vocabulario. No salen la ficha del cliente, nombres de empleados,
+  existencias ni ventas. **Pero lo que el vendedor dice o escribe es texto libre** y puede llevar datos
+  de un cliente («domicilio para Carlos, cel 300…»): eso sí sale hacia Anthropic y queda en
+  `sales_agent_messages` (corrección de la revisión de seguridad, 2026-12-02).
+- **Retención:** `sales_agent_retention_days` (Configuración, por defecto 90). Al registrar cada
+  mensaje se borran los del negocio más viejos que ese plazo (hasta 500 por vez), sin tarea de fondo.
+  Pendiente: `sales_agent_order_lines.heard` (lo oído para cada línea, hasta 255 caracteres) todavía
+  no se purga.
 - **Transporte:** HTTPS hasta el servidor con el certificado comodín de Let's Encrypt que pone
   Traefik. El POS **no** pasa por el proxy de Cloudflare (solo DNS): ninguna regla de Cloudflare lo
   protege ni lo limita. Medido por infraestructura el 2026-12-02: un POST de 1 MB llega entero, y la
   salida desde el contenedor a Anthropic y a los tres proveedores de voz está abierta.
-- **El audio no se guarda.** La transcripción sí, ligada al empleado. La voz de un empleado es un
-  dato personal (Ley 1581 de 2012): conviene informarlo al personal (funcional §6.4). Las
-  condiciones de retención de cada proveedor se revisan al elegirlo.
+- **El audio no se guarda.** La transcripción sí, ligada al empleado, durante el plazo de retención.
+  La voz de un empleado es un dato personal (Ley 1581 de 2012): conviene informarlo al personal
+  (funcional §6.4). Las condiciones de retención de Anthropic y de cada proveedor de voz no se han
+  verificado: se revisan al elegir el proveedor.
 - **Subida de audio:** tipo y tamaño validados (máx. 1 MB), nombre nunca tomado del cliente.
 - **Rastro:** §4. Responde quién dijo qué, qué propuso el agente, qué descartó el servidor, quién
   aprobó y cómo.
@@ -714,13 +756,15 @@ en CI; la sesión principal integra, despliega y certifica en staging con el nav
 | 0a | Tablas, modelos, puerta (interruptor, permiso, clave), interfaces, catálogo | Integrado (`9e7dc8c54`) |
 | 0b | `Register_line_adder` (id marcado; corrige comandas) y `Sales_agent_pricing` (total exacto) | Integrado (`a4b1b8b14`) |
 | G | Validación del audio, órdenes habladas, transcriptor simulado | Integrado (`6659f0d10`) |
-| B | Intérprete, cliente de Claude sobre el SDK oficial, cliente simulado | En construcción |
-| D | Carga a la cuenta, `postAgentApply`, id marcado en los ingredientes de combos, carga todo-o-nada | En construcción |
-| F | Panel en la pantalla de Ventas | En construcción |
-| A | `Sales_agent_orders`: valida lo que propone el modelo y arma el estado del panel | Empieza al liberarse un agente |
-| E | Controlador `sales_agent/*`, topes, pestaña de Configuración | Después de A y B |
+| B | Intérprete, cliente de Claude sobre el SDK oficial, cliente simulado | Integrado (`9cbe942ed`) |
+| D | Carga a la cuenta, `postAgentApply`, id marcado en los ingredientes y en el combo tecleado, carga todo-o-nada, reclamo atómico | Integrado (`a2df6b1d9`) |
+| F | Panel en la pantalla de Ventas | Integrado (`dbbfa6d15`) |
+| A | `Sales_agent_orders`: valida lo que propone el modelo y arma el estado del panel | Integrado (`3566c5bef`) |
+| E | Controlador `sales_agent/*`, topes, pestaña de Configuración | Integrado (`803ca6a46`) |
+| Revisión de código | Huella de lo aprobado, combos con ingrediente borrado, cantidades enteras por unidad | Corregido (`2756f3dda`) |
+| Revisión de seguridad | Negocios autorizados por la plataforma, techo diario, una petición a la vez, límite por minuto en la base, retención | Corregido (`64fd68bbc`) |
 
-Luego: integración, pruebas de punta a punta con los simulados, revisión de código y de seguridad
-por agentes que no escribieron el código, y despliegue a staging en modo simulado. Fechas estimadas
-en el funcional §7.
+Las dos revisiones las hicieron agentes que no escribieron el código; ninguna encontró un defecto
+grave. CI en verde en cada integración. Sigue: despliegue a staging en modo simulado y certificación
+con el navegador (CSRF, desbloqueo de la sesión, micrófono, la prueba de 20 s de infraestructura).
 

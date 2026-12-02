@@ -96,7 +96,8 @@ Molde de estilo: las migraciones de comandas y `20261007020000_AddPresalesModule
 | Clave | Valor sembrado | Se lee con |
 |---|---|---|
 | `sales_agent_enable` | `'0'` | `?? '0'` |
-| `sales_agent_daily_limit` | `'300'` (mensajes por día y negocio) | `?? '300'` |
+| `sales_agent_daily_limit` | `'300'` (mensajes por día y negocio; recortado por `SALES_AGENT_MAX_DAILY`) | `?? '300'` |
+| `sales_agent_retention_days` | `'90'` (migración `AddSalesAgentRetentionKey`) | `?? '90'` |
 | `sales_agent_quantity_alert` | `'20'` | `?? '20'` |
 
 ### Permiso
@@ -114,6 +115,8 @@ nadie**. Etiqueta en el formulario de empleados: clave `Sales.agent` en los tres
 | `SALES_AGENT_MODEL` | por defecto `claude-haiku-5-5` | el cliente real |
 | `SALES_AGENT_AI_DRIVER` | vacío o `claude` (real), `fake` (simulado) | `Services::sales_agent_ai_client()` |
 | `SALES_AGENT_STT_DRIVER` | vacío (sin voz), `fake`; el real se agrega al elegir proveedor | `Services::sales_agent_speech_to_text()` |
+| `SALES_AGENT_TENANTS` | `*`, o nombres de esquema separados por comas; vacía = ninguno. Prod: `ospos`; staging: `*` | `Sales_agent_gate::is_tenant_allowed()` |
+| `SALES_AGENT_MAX_DAILY` | entero, por defecto 300 | techo del tope diario de cada negocio |
 | `SALES_AGENT_FAKE_DELAY_MS` | entero, por defecto `0`; solo tiene efecto con un controlador `fake` | `Ai_client_fake` y `Speech_to_text_fake` esperan ese tiempo antes de responder. Sirve para que infraestructura mida en staging una respuesta lenta (20 s) a través del proxy, y para ver el panel esperando |
 
 Tiempos: voz a texto 10 s, modelo 15 s, **totales** por petición (no solo de conexión), y **cero
@@ -372,7 +375,17 @@ class Sales_agent_voice
 `app/Controllers/Sales_agent.php`, extiende `Secure_Controller` con el módulo `sales`. Acciones
 `postMessage`, `postAnswer`, `postEdit`, `postCancel`. Todas responden JSON (§6).
 
-`postMessage`: puertas (`Sales_agent_gate`), tope diario y `Throttler` (la clave lleva el negocio y
+**Construido (con las correcciones de seguridad):** orden de `postMessage`: puertas (lista de la
+plataforma, interruptor, permiso, modelo, tablas, modo) y lectura de la sesión con el testigo →
+`session()->close()` → `GET_LOCK` por negocio y empleado (`throttled`) → tope diario efectivo y 20
+por minuto contados en la base → validar la entrada y **reservar la fila del mensaje** → voz a texto
+(audio borrado al terminar; vacío `empty`; > 500 caracteres `too_long`; orden de voz sin modelo) →
+modelo, `open()` si no había pedido, `apply_operations()`, completar la fila, estado → `RELEASE_LOCK`.
+Códigos de error agregados al construir: `not_found`, `rejected`, `bad_quantity`, `not_open`
+(`answer`/`edit` leen `Sales_agent_orders::last_error()`). Ya no se usa el `Throttler`.
+`has_voice()` es cierto solo si `Services::sales_agent_speech_to_text()` devuelve un servicio.
+
+Diseño original: `postMessage`: puertas (`Sales_agent_gate`), tope diario y `Throttler` (la clave lleva el negocio y
 el empleado), lee de la sesión lo que necesita y crea el testigo, **`session()->close()`**, voz a
 texto si llegó audio (`Sales_agent_voice::accept_upload()`; si devuelve null, el error es `last_error()`: `too_long` o `bad_audio`; el temporal se borra con `unlink` **apenas termina la transcripción**, antes de llamar al modelo; transcripción vacía → error `empty`), orden de voz si la hay (`command()`), intérprete, `apply_operations()`, registra el mensaje,
 responde el estado.
@@ -406,6 +419,9 @@ responde el estado.
 
 - `dinner_table_name`: el nombre de la cuenta para la que se armó el pedido (el que muestra la barra
   de pestañas de la caja), para que el aviso de «este pedido es de otra cuenta» diga cuál.
+- `version`: huella del pedido (SHA-256 de `line_id:item_id:cantidad:precio_mostrado` ordenados, `#`
+  y los `question_id` abiertos; `Sales_agent_orders::version_of()`). El panel la devuelve como
+  `order_version` al aprobar; si al cargar no coincide, `apply()` responde `changed`.
 - `can_apply` es verdadero con al menos una línea, sin preguntas `choice` ni `weight` abiertas (las
   `not_found` no bloquean: son avisos que el vendedor descarta) y con `matches_account`.
 - Los `*_display` los formatea el servidor con los ayudantes de la aplicación (`to_currency()`,

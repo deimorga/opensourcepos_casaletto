@@ -125,6 +125,14 @@ pantalla** —la mesa, o la venta de mostrador—, exactamente como si el cajero
 uno por uno: mismos precios, mismo descuento del cliente si hay uno, mismos combos con sus
 ingredientes, mismo autoguardado de la mesa. Después **el cajero cobra como siempre.**
 
+Se carga **exactamente lo que el vendedor tenía en pantalla**. Si entre que lo miró y que pulsó
+«Aprobar» el pedido cambió (por ejemplo, una frase que tardó en procesarse agregó algo), no se carga
+nada y el panel dice «El pedido cambió mientras lo revisaba: mírelo de nuevo antes de aprobar». Y un
+pedido no puede entrar dos veces a la cuenta, ni recargando la página ni pulsando dos veces.
+
+Los productos que se venden por unidad solo aceptan cantidades enteras («una hamburguesa y media»
+se rechaza); los que se venden por peso aceptan decimales con coma o con punto.
+
 **La meta (decidido):** que el agente llegue hasta el cobro. El vendedor diría «paga en efectivo con
 cincuenta mil», el agente mostraría un segundo punto de control —total, medio de pago, cambio— y
 con esa segunda aprobación cerraría la venta e imprimiría el recibo. Queda **fuera del piloto** y
@@ -149,17 +157,24 @@ Un pedido propuesto que nadie toca en 30 minutos se descarta solo.
 
 ### 3.9 Quién lo puede usar
 
-- El **negocio** lo enciende con un interruptor en su Configuración. Apagado, la pantalla de Ventas
-  es idéntica a la de hoy.
+- **Micronuba decide qué negocios pueden usarlo** (2026-12-02): el servicio de inteligencia
+  artificial se paga con una sola cuenta para todos, y un negocio que lo encendiera por su cuenta
+  gastaría por todos. Al salir a producción, solo Casaletto. Agregar un negocio es un cambio de
+  configuración del servidor, sin programar nada.
+- Dentro de eso, el **negocio** lo enciende con un interruptor en su Configuración (pestaña «Agente
+  de ventas»). Apagado, la pantalla de Ventas es idéntica a la de hoy.
 - El **empleado** necesita un permiso nuevo, «Agente de ventas», que se da desde Empleados, además
   del permiso de Ventas que ya tiene. Sin él no ve el panel.
 - El agente actúa **como ese empleado**: no puede hacer nada que él no pueda. En el piloto no cambia
   precios ni da descuentos, tenga o no el empleado esos permisos.
 - **Nace apagado en todos los negocios** y el permiso no se le da a nadie automáticamente: lo
   enciende y lo asigna el administrador a mano.
-- Valores con que llega, que se pueden ajustar: un **tope de 300 mensajes al día por negocio** (al
-  llegar, el panel lo dice y la caja sigue igual), y **una cantidad de más de 20 unidades** en una
-  línea se resalta en el pedido propuesto para que el vendedor la mire dos veces.
+- Valores con que llega, que se pueden ajustar en esa pestaña: un **tope de 300 mensajes al día por
+  negocio** (Micronuba fija el máximo; al llegar, el panel lo dice y la caja sigue igual), **una
+  cantidad de más de 20 unidades** se resalta para que el vendedor la mire dos veces, y los mensajes
+  se guardan **90 días** (ver §3.10).
+- Cada vendedor puede enviar un mensaje a la vez y hasta 20 por minuto: evita gastos por un botón
+  atascado o un uso indebido.
 
 ### 3.10 Lo que queda registrado
 
@@ -168,6 +183,11 @@ escribió (el texto; **el audio no se guarda**), qué propuso el agente, qué se
 aprobó y cómo (botón o voz), y a qué venta terminó perteneciendo. También los pedidos cancelados.
 Con eso se puede responder «¿esta línea la digitó el cajero o la puso el agente, y quién la
 aprobó?».
+
+**Lo dicho o escrito se guarda 90 días** (ajustable) y después se borra solo. Conviene saber que es
+texto libre: si el vendedor dicta «domicilio para Carlos, celular 300…», ese dato queda guardado ese
+tiempo y viaja al servicio de inteligencia artificial para interpretarlo. Lo recomendable es dictar
+solo los productos y dejar los datos del cliente en la caja, como hoy.
 
 ### 3.11 Si el agente falla
 
@@ -212,8 +232,9 @@ entra nada.
 
 1. **Quién paga y quién enciende.** Cada pedido dictado le cuesta a Micronuba (el servicio de
    inteligencia artificial y el de voz a texto cobran por uso; órdenes de magnitud en el documento
-   técnico §11). ¿El interruptor lo maneja cada negocio, o solo Micronuba desde la plataforma? Se
-   propone un tope diario de uso por negocio en cualquier caso.
+   técnico §11). *Propuesto y ya construido así (2026-12-02):* Micronuba decide qué negocios pueden
+   usarlo y el máximo diario; cada negocio lo enciende dentro de eso (§3.9). Falta que el dueño lo
+   confirme.
 
    Acordado con infraestructura el 2026-12-02: una clave del servicio para staging y otra para
    producción (se puede anular una sin tocar la otra), y en la consola de Anthropic un espacio de
@@ -230,7 +251,8 @@ entra nada.
    posible es pequeño. Cuando el agente cobre, conviene volver a pensarlo.
 4. **Avisar al personal.** La voz de un empleado es un dato personal. El audio no se guarda, pero sí
    sale del local hacia el proveedor para convertirse en texto. Conviene que los empleados lo sepan.
-5. **Desde qué equipo se crean y se escriben las claves.** La regla vigente de infraestructura desde
+5. **Cuánto tiempo se guardan los mensajes.** Propuesto: 90 días (§3.10). Ajustable por negocio.
+6. **Desde qué equipo se crean y se escriben las claves.** La regla vigente de infraestructura desde
    el incidente de noviembre es no crear ni manejar secretos nuevos desde el computador de
    administración. Propone crear las claves desde otro equipo o el celular y escribirlas en el
    servidor desde la terminal web del proveedor del servidor. Pendiente de decisión del dueño.
