@@ -325,6 +325,16 @@ class Sales_agent_register
 }
 ```
 
+**Construido (carril D): reclamo atómico.** Estado nuevo `Sales_agent_order::STATUS_APPLYING =
+'applying'`. Cuando todas las comprobaciones pasan y **antes** de tocar el carrito, `apply()` hace un
+UPDATE condicional `open → applying` (`claim_for_apply($order_id, $hash)`, solo si afectó una fila); si
+no lo consigue responde `not_open`. Si una línea falla, el carrito vuelve a como estaba y el pedido a
+`open`. Si sale bien, el pedido queda en `applying` y **quien llama** lo termina con `mark_applied()` o,
+si el autoguardado falla, con `release(int $order_id)` (`applying → open`, `release_claim()`). Un
+pedido que se queda en `applying` (proceso muerto, o `mark_applied` que falló) no se vuelve a ofrecer:
+`get_open()` solo devuelve `open`, y el vendedor lo dicta de nuevo. Así ni un F5 ni dos peticiones
+seguidas cargan el mismo pedido dos veces.
+
 `Sales::postAgentApply()`: recibe `order_id`, `approved_via` y el testigo de un solo uso
 (`Order_ticket_request_guard`); llama `_refuse_on_presale_delivery()`; guarda el carrito de antes;
 `apply()`; si la mesa es real, `_autosave_open_tab()` y, si falla, devuelve el carrito de antes;
