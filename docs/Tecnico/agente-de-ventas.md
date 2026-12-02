@@ -257,20 +257,27 @@ Dos cosas se le pasan al proveedor cuando las admite: el idioma (`es-419`, espa�
 Latinoamérica) y **los nombres de la carta como vocabulario preferente**, que es lo que más pesa
 para que «limonada de coco» no salga «limonada de poco».
 
-Candidatos (precios de comparativas públicas de 2026, **sin verificar en la página del proveedor**;
-a 6 segundos por frase, cualquiera cuesta fracciones de centavo de dólar por pedido):
+Candidatos, con los precios de la página oficial de cada proveedor leídos el 2026-12-01 (USD; los
+tres primeros cobran por segundo y sin mínimo por petición):
 
-| Proveedor | Precio aprox. por minuto | A favor | A confirmar |
-|---|---|---|---|
-| Deepgram Nova-3 | USD 0,0043–0,0052 | Admite `es-419` y vocabulario preferente («keyterm») en español, según su documentación. | Latencia en clips cortos. |
-| ElevenLabs Scribe | USD 0,0037–0,0065 | Las comparativas le dan el menor error en inglés. | Calidad en español; vocabulario preferente. |
-| Groq (Whisper large v3 turbo) | USD 0,0007 | El más barato y muy rápido. | Cobra un mínimo de 10 s por petición; solo texto plano. |
-| OpenAI `gpt-4o-transcribe` | USD 0,006 | Acepta una indicación de contexto. | Latencia. |
+| Proveedor y modelo | Transcribir | Vocabulario preferente | Total por minuto | Crédito de entrada |
+|---|---|---|---|---|
+| Deepgram Nova-3 (un idioma, grabado) | 0,0043/min | +0,0013/min | 0,0056 | USD 200, sin vencimiento ni tarjeta |
+| ElevenLabs Scribe v3 / v2 (por lotes) | 0,20/hora | +0,05/hora | 0,0042 | 4,5 horas gratis |
+| AssemblyAI Universal-2 | 0,15/hora | +0,05/hora | 0,0033 | USD 50, sin tarjeta |
+| AssemblyAI STT-3.7 | 0,21/hora | +0,05/hora | 0,0043 | el mismo |
+| OpenAI `gpt-4o-mini-transcribe` | ≈ 0,003/min | la página no lo menciona | 0,003 | no indica |
+| OpenAI `gpt-4o-transcribe` | ≈ 0,006/min | la página no lo menciona | 0,006 | no indica |
+| Groq (Whisper large v3 turbo) | sin verificar: su página de precios no cargó | — | ≈ 0,0007 según comparativas | — |
+
+Un pedido dictado son unos 15 segundos de audio entre todos sus mensajes: con cualquiera de ellos,
+entre 0,1 y 0,15 centavos de dólar. El precio no decide.
 
 **Ninguna fuente consultada trae cifras de precisión en español**, y menos con nombres de carta y
 ruido de restaurante. Por eso el proveedor no se elige aquí: se elige en la Entrega 0 con frases
-grabadas en Casaletto. El primer controlador que se escribe para esa prueba es el de Deepgram, por
-ser el único con las dos cosas (idioma y vocabulario) documentadas.
+grabadas en Casaletto. El primer controlador que se escribe para esa prueba es el de Deepgram:
+documenta español de Latinoamérica (`es-419`) y vocabulario preferente en español, y su crédito de
+entrada cubre la prueba y meses de piloto.
 
 El modelo de lenguaje es la segunda defensa: recibe la transcripción **y la carta**, y empareja
 «jamburguesa clásica» con el producto correcto.
@@ -415,17 +422,29 @@ al compose.
 
 ## 11. Costo y latencia: órdenes de magnitud
 
-Estimación con los precios de lista de la API a 2026-11 y supuestos que la Entrega 0 debe
-reemplazar por mediciones: prefijo de unas 6.000 fichas (instrucciones + carta de 275 productos),
+Estimación con supuestos que la Entrega 0 debe reemplazar por mediciones: prefijo de unas 6.000 fichas (instrucciones + carta de 275 productos),
 unas 500 fichas de salida por mensaje, 2 a 3 mensajes por pedido.
 
-| | `claude-opus-5-5` | `claude-haiku-5-5` |
-|---|---|---|
-| Mensaje con la caché caliente | ≈ USD 0,012 | < USD 0,001 |
-| Mensaje con la caché fría | ≈ USD 0,04 | < USD 0,002 |
-| 25 pedidos dictados al día, un mes | ≈ USD 30–50 | ≈ USD 1–2 |
+Precios de lista por millón de fichas (página oficial, 2026-12-01):
 
-La voz a texto agrega menos de USD 2 al mes a ese volumen con cualquiera de los candidatos.
+| Modelo | Entrada | Escribir caché 5 min | Escribir caché 1 h | Leer caché | Salida |
+|---|---|---|---|---|---|
+| `claude-opus-5-5` | 4 | 5 | 8 | 0,20 | 20 |
+| `claude-sonnet-5-5` | 2 | 2,50 | 4 | 0,10 | 10 |
+| `claude-haiku-5-5` (hasta 100.000 fichas de entrada) | 0,10 | 0,125 | 0,20 | 0,01 | 0,50 |
+
+La API no tiene capa gratuita ni crédito de entrada; la recarga mínima es de USD 5.
+
+Con esos precios y los supuestos de arriba:
+
+| | `claude-opus-5-5` | `claude-sonnet-5-5` | `claude-haiku-5-5` |
+|---|---|---|---|
+| Mensaje con la caché caliente | ≈ USD 0,012 | ≈ USD 0,006 | ≈ USD 0,0003 |
+| Mensaje con la caché fría | ≈ USD 0,04 | ≈ USD 0,02 | ≈ USD 0,001 |
+| 25 pedidos dictados al día, un mes | ≈ USD 45 | ≈ USD 23 | ≈ USD 1 |
+
+La voz a texto agrega alrededor de USD 1 al mes a ese volumen con cualquiera de los candidatos
+(§6.2).
 
 La caché de la API dura 5 minutos desde el último uso. En una caja con ventas espaciadas, muchos
 primeros mensajes la encontrarán fría; hay una duración de 1 hora que cuesta el doble al escribir y
