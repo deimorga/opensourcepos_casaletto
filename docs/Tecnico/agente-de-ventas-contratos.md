@@ -355,7 +355,7 @@ class Sales_agent_voice
 
 `postMessage`: puertas (`Sales_agent_gate`), tope diario y `Throttler` (la clave lleva el negocio y
 el empleado), lee de la sesión lo que necesita y crea el testigo, **`session()->close()`**, voz a
-texto si llegó audio, orden de voz si la hay, intérprete, `apply_operations()`, registra el mensaje,
+texto si llegó audio (`Sales_agent_voice::accept_upload()`; si devuelve null, el error es `last_error()`: `too_long` o `bad_audio`; el temporal se borra con `unlink` **apenas termina la transcripción**, antes de llamar al modelo; transcripción vacía → error `empty`), orden de voz si la hay (`command()`), intérprete, `apply_operations()`, registra el mensaje,
 responde el estado.
 
 ## 5. El estado del pedido (lo que viaja al panel y al modelo)
