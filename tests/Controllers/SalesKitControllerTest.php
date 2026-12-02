@@ -250,9 +250,9 @@ class SalesKitControllerTest extends CIUnitTestCase
         // Another product carries the kit item's id as its printed code.
         $impostorId = $this->createItem((string) $kitItemId, 'Impostor del combo');
 
-        $this->postReq('sales/add', ['item' => 'KIT ' . $kitId])
-            ->assertOK()
-            ->assertSee(esc(lang('Sales.quantity_less_than_zero')));
+        $response = $this->postReq('sales/add', ['item' => 'KIT ' . $kitId]);
+        $response->assertOK();
+        $response->assertSee(esc(lang('Sales.quantity_less_than_zero')));
 
         $cart     = $_SESSION['sales_cart'] ?? [];
         $findLine = fn (int $itemId) => array_values(array_filter($cart, fn ($line) => $line['item_id'] == $itemId))[0] ?? null;
