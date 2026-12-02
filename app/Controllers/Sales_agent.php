@@ -443,7 +443,7 @@ class Sales_agent extends Secure_Controller
                 return $this->fail('unavailable');
             }
 
-            return $this->interpret($message_id, 'text', $utterance, ['provider' => null, 'ms' => null], $admitted);
+            return $this->interpret($message_id, $utterance, $admitted);
         }
 
         $transcript = $this->transcribe($audio, $admitted);
@@ -452,7 +452,7 @@ class Sales_agent extends Secure_Controller
             return $transcript;
         }
 
-        [$message_id, $utterance, $stt] = $transcript;
+        [$message_id, $utterance] = $transcript;
 
         if ($utterance === '') {
             return $this->fail('empty', null, lang('Sales_agent.voice_empty'));
@@ -471,7 +471,7 @@ class Sales_agent extends Secure_Controller
             return $this->run_command($message_id, $command, $utterance, $admitted);
         }
 
-        return $this->interpret($message_id, 'voice', $utterance, $stt, $admitted);
+        return $this->interpret($message_id, $utterance, $admitted);
     }
 
     /**
@@ -533,7 +533,7 @@ class Sales_agent extends Secure_Controller
      *
      * @param array{employee_id:int, token_hash:?string, dinner_table_id:?int, context:array} $admitted
      *
-     * @return array{0:int, 1:string, 2:array{provider:?string, ms:?int}}|ResponseInterface message id, transcript, provider
+     * @return array{0:int, 1:string}|ResponseInterface message id and transcript
      */
     private function transcribe(UploadedFile $audio, array $admitted): array|ResponseInterface
     {
@@ -573,11 +573,14 @@ class Sales_agent extends Secure_Controller
             }
 
             $utterance = trim((string) ($result['text'] ?? ''));
-            $stt       = ['provider' => mb_substr((string) ($result['provider'] ?? ''), 0, 20), 'ms' => (int) ($result['ms'] ?? 0)];
 
-            $this->update_row($message_id, ['utterance' => $utterance, 'stt_provider' => $stt['provider'], 'stt_ms' => $stt['ms']]);
+            $this->update_row($message_id, [
+                'utterance'    => $utterance,
+                'stt_provider' => mb_substr((string) ($result['provider'] ?? ''), 0, 20),
+                'stt_ms'       => (int) ($result['ms'] ?? 0),
+            ]);
 
-            return [$message_id, $utterance, $stt];
+            return [$message_id, $utterance];
         } catch (Throwable $e) {
             @unlink($accepted['path']);
 
@@ -648,9 +651,8 @@ class Sales_agent extends Secure_Controller
      * reserved under, or the one just opened -- and completed with what the model answered.
      *
      * @param array{employee_id:int, token_hash:?string, dinner_table_id:?int, context:array} $admitted
-     * @param array{provider:?string, ms:?int}                                                $stt
      */
-    private function interpret(int $message_id, string $channel, string $utterance, array $stt, array $admitted): ResponseInterface
+    private function interpret(int $message_id, string $utterance, array $admitted): ResponseInterface
     {
         $hash     = (string) $admitted['token_hash'];
         $order_id = 0;
