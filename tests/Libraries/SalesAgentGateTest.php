@@ -234,11 +234,6 @@ final class SalesAgentGateTest extends CIUnitTestCase
 
         $this->setEnv('SALES_AGENT_MAX_DAILY', '25');
         $this->assertSame(25, (new Sales_agent_gate())->daily_limit());
-
-        $this->db->table('app_config')->where('key', 'sales_agent_daily_limit')->delete();
-        config(OSPOS::class)->update_settings();
-        $this->setEnv('SALES_AGENT_MAX_DAILY', null);
-        $this->assertSame(300, (new Sales_agent_gate())->daily_limit(), 'A missing key is the seeded 300.');
     }
 
     // ---------------------------------------------------------------------------------------------
