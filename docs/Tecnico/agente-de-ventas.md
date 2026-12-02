@@ -383,12 +383,20 @@ El precio que entra a la cuenta es el del catálogo en ese instante. Si no coinc
 el precio nuevo: la caja no carga un total que el vendedor no vio.
 
 **El total del punto de control es exacto, no una suma de líneas.** En un combo con
-`PRICE_OPTION_ALL` o `KIT_STOCK` los componentes también llevan precio (`Sale_lib.php:1479-1486`), y
-los impuestos excluidos se suman aparte. Se calcula como lo hace
-`Presale_register::register_charge()` (:276-318): un `Sale_lib` en memoria (subclase anónima con el
-carrito en una propiedad, sin tocar la sesión), sembrado con una copia del carrito de la cuenta, al
-que se le agregan las líneas del pedido con la función común; el total del pedido es el total de
-después menos el de antes. La misma cuenta sirve para detectar que un precio cambió.
+`PRICE_OPTION_ALL` los componentes también llevan precio (`Sale_lib.php:1479-1486`), y los impuestos
+excluidos se suman aparte. (`KIT_STOCK` debería darles precio también, pero `add_item_kit()` recibe la
+opción como `bool` y el 2 se vuelve 1: hoy los componentes entran a precio 0. Es comportamiento
+heredado de la caja; el total del agente reproduce lo que haga la caja.) Lo calcula
+`Sales_agent_pricing::quote()`: un `Sale_lib` en memoria (subclase anónima con el carrito en una
+propiedad y sin escribir la sesión), sembrado con una copia del carrito de la cuenta, al que se le
+agregan las líneas del pedido con `Register_line_adder`; el total del pedido es `get_totals()` de
+después menos el de antes. Un producto que ya está en la cuenta se suma a su línea, con el precio y
+el descuento de esa línea.
+
+**El mismo defecto del id estaba en los ingredientes de los combos.** `Sale_lib::add_item_kit()`
+pasa a `add_item()` el id desnudo de cada componente, y `out_of_stock()` también resuelve por código
+primero: si el id de un ingrediente coincide con el código impreso de otro producto, entra el otro,
+en cualquier venta de combos y no solo en las del agente. Se corrige en la misma rama, con su prueba.
 
 Los avisos de existencias de cada línea se juntan en el aviso de la pantalla, como hoy.
 
