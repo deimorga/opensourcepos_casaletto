@@ -52,12 +52,7 @@ class Sales_agent_message extends Model
     {
         $order_id = (int) ($row['sales_agent_order_id'] ?? 0);
 
-        $row['seq'] = (int) ($this->db->table($this->table)
-            ->selectMax('seq')
-            ->where('sales_agent_order_id', $order_id)
-            ->get()
-            ->getRow()->seq ?? 0) + 1;
-
+        $row['seq']        = $this->next_seq($order_id);
         $row['created_at'] = date('Y-m-d H:i:s');
         $row['utterance']  = (string) ($row['utterance'] ?? '');
 
@@ -69,21 +64,86 @@ class Sales_agent_message extends Model
     }
 
     /**
-     * The last messages of an order, oldest first, so they read as a conversation.
+     * Completes a row written before the call (the controller logs first and calls the providers
+     * after). `seq` and `created_at` are the row's own and are never changed from outside; moving the
+     * row to another order gives it the next `seq` there, so the conversation of that order still reads
+     * in order. `error` is cut to its column.
+     */
+    public function update_message(int $message_id, array $fields): bool
+    {
+        unset($fields['seq'], $fields['created_at'], $fields[$this->primaryKey]);
+
+        if (array_key_exists('sales_agent_order_id', $fields)) {
+            $order_id = (int) $fields['sales_agent_order_id'];
+            $current  = $this->db->table($this->table)
+                ->select('sales_agent_order_id')
+                ->where($this->primaryKey, $message_id)
+                ->get()
+                ->getRow();
+
+            if ($current === null) {
+                return false;
+            }
+
+            if ((int) $current->sales_agent_order_id === $order_id) {
+                unset($fields['sales_agent_order_id']);
+            } else {
+                $fields['sales_agent_order_id'] = $order_id;
+                $fields['seq']                  = $this->next_seq($order_id);
+            }
+        }
+
+        if (array_key_exists('utterance', $fields)) {
+            $fields['utterance'] = (string) $fields['utterance'];
+        }
+
+        if (isset($fields['error'])) {
+            $fields['error'] = mb_substr((string) $fields['error'], 0, 255);
+        }
+
+        $fields = array_intersect_key($fields, array_flip($this->allowedFields));
+
+        if ($fields === []) {
+            return true;
+        }
+
+        return $this->db->table($this->table)->where($this->primaryKey, $message_id)->update($fields);
+    }
+
+    /**
+     * The last messages of an order, oldest first, so they read as a conversation. $exclude_id leaves
+     * out one row: the message being answered, already logged before the model is called. Rows without
+     * an utterance (a recording nobody understood, a transcription that failed) say nothing to the model
+     * and are left out too.
      *
      * @return list<array>
      */
-    public function recent(int $order_id, int $limit = 6): array
+    public function recent(int $order_id, int $limit = 6, int $exclude_id = 0): array
     {
-        $rows = $this->where('sales_agent_order_id', $order_id)
-            ->orderBy('seq', 'DESC')
-            ->findAll(max(1, $limit));
+        $builder = $this->where('sales_agent_order_id', $order_id)
+            ->where('utterance !=', '');
+
+        if ($exclude_id > 0) {
+            $builder->where($this->primaryKey . ' !=', $exclude_id);
+        }
+
+        $rows = $builder->orderBy('seq', 'DESC')->findAll(max(1, $limit));
 
         return array_reverse($rows);
     }
 
+    private function next_seq(int $order_id): int
+    {
+        return (int) ($this->db->table($this->table)
+            ->selectMax('seq')
+            ->where('sales_agent_order_id', $order_id)
+            ->get()
+            ->getRow()->seq ?? 0) + 1;
+    }
+
     /**
      * Messages logged since midnight, for the whole business: the tenant's own schema is the scope.
+     * A message is logged BEFORE its provider is called, so calls still in flight count too.
      */
     public function count_today(): int
     {

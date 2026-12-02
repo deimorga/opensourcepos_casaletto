@@ -39,6 +39,13 @@ final class SalesAgentModelsTest extends CIUnitTestCase
      */
     private array $createdOrders = [];
 
+    /**
+     * Rows logged outside any of this file's orders (order 0), deleted by id.
+     *
+     * @var list<int>
+     */
+    private array $createdMessages = [];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -73,7 +80,12 @@ final class SalesAgentModelsTest extends CIUnitTestCase
             $this->db->table('sales_agent_orders')->whereIn('sales_agent_order_id', $ids)->delete();
         }
 
-        $this->createdOrders = [];
+        if ($this->createdMessages !== []) {
+            $this->db->table('sales_agent_messages')->whereIn('sales_agent_message_id', $this->createdMessages)->delete();
+        }
+
+        $this->createdOrders   = [];
+        $this->createdMessages = [];
     }
 
     private function open(string $token = self::TOKEN, ?int $table = null): int
@@ -386,6 +398,71 @@ final class SalesAgentModelsTest extends CIUnitTestCase
 
         $this->assertSame(['m6', 'm7', 'm8'], array_column($rows, 'utterance'));
         $this->assertCount(6, $this->messages->recent($id), 'Six by default.');
+    }
+
+    /**
+     * The controller logs first and calls the providers after: the row is completed in place, and its
+     * seq and date stay its own.
+     */
+    public function testARowIsCompletedInPlace(): void
+    {
+        $id  = $this->open();
+        $row = $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'voice', 'utterance' => '']);
+
+        $this->assertTrue($this->messages->update_message($row, [
+            'utterance'    => 'dos clásicas',
+            'stt_provider' => 'fake',
+            'model'        => 'claude-haiku-5-5',
+            'error'        => str_repeat('e', 400),
+            'seq'          => 99,
+            'created_at'   => '2000-01-01 00:00:00',
+        ]));
+
+        $stored = $this->messages->recent($id)[0];
+        $this->assertSame('dos clásicas', $stored['utterance']);
+        $this->assertSame('fake', $stored['stt_provider']);
+        $this->assertSame('claude-haiku-5-5', $stored['model']);
+        $this->assertSame(255, strlen($stored['error']));
+        $this->assertSame(1, (int) $stored['seq']);
+        $this->assertStringStartsWith(date('Y-m-d'), $stored['created_at']);
+    }
+
+    /**
+     * A row logged before there was an order (0) and moved to the order that was opened takes the next
+     * seq THERE, so the order's conversation still reads in order.
+     */
+    public function testMovingARowToAnOrderGivesItTheNextSeqThere(): void
+    {
+        $id = $this->open();
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'primero']);
+
+        $row                   = $this->messages->log_message(['sales_agent_order_id' => 0, 'channel' => 'text', 'utterance' => 'segundo']);
+        $this->createdMessages = [$row];
+
+        $this->assertTrue($this->messages->update_message($row, ['sales_agent_order_id' => $id]));
+
+        $rows = $this->messages->recent($id);
+        $this->assertSame(['primero', 'segundo'], array_column($rows, 'utterance'));
+        $this->assertSame([1, 2], array_map(static fn (array $r): int => (int) $r['seq'], $rows));
+
+        $this->assertTrue($this->messages->update_message($row, ['sales_agent_order_id' => $id]), 'The same order again changes nothing.');
+        $this->assertSame(2, (int) $this->messages->recent($id)[1]['seq']);
+        $this->assertFalse($this->messages->update_message(2147483000, ['sales_agent_order_id' => $id]), 'No such row.');
+    }
+
+    /**
+     * The message being answered is already logged when the model is called; it is the utterance, not
+     * its own history. Rows without an utterance say nothing to the model.
+     */
+    public function testRecentCanLeaveOutTheMessageBeingAnsweredAndEmptyOnes(): void
+    {
+        $id = $this->open();
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'antes']);
+        $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'voice', 'utterance' => '']);
+        $now = $this->messages->log_message(['sales_agent_order_id' => $id, 'channel' => 'text', 'utterance' => 'ahora']);
+
+        $this->assertSame(['antes', 'ahora'], array_column($this->messages->recent($id), 'utterance'));
+        $this->assertSame(['antes'], array_column($this->messages->recent($id, 6, $now), 'utterance'));
     }
 
     public function testCountTodayCountsOnlyTodaysMessages(): void

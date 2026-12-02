@@ -77,10 +77,22 @@ class Sales_agent extends Secure_Controller
     /**
      * Text or a recording. Opens the order when there is none.
      *
-     * The order of the steps is the design (agente-de-ventas-contratos.md, lane E): gates and mode,
-     * everything read from the session, session closed, limits, speech to text (the recording is deleted
-     * as soon as it is transcribed), a spoken approve/cancel without the model, the model, the order,
-     * the log row, the answer.
+     * The order of the steps is the design (agente-de-ventas-contratos.md, lane E):
+     *
+     *  1. gates and mode, and everything read from the session (the token created if missing);
+     *  2. session closed;
+     *  3. this employee's lock in this business: one message in flight at a time, or `throttled`;
+     *  4. limits: the business's daily cap and the employee's per-minute one;
+     *  5. the input: the text, or the recording validated;
+     *  6. the log row, BEFORE any provider is called: the limits count it while it is in flight, and a
+     *     call that dies half way is still counted;
+     *  7. speech to text (the recording is deleted as soon as it is transcribed), the transcript checked
+     *     like a typed text, and a spoken approve/cancel answered without the model;
+     *  8. the model, the order (opened only now), the row completed, the answer;
+     *  9. the lock released, whatever happened.
+     *
+     * Step 3 is what makes 4 and 6 one step: with the session closed, nothing else stops the same
+     * seller's parallel requests from all passing the limits before any of them is counted.
      *
      * @noinspection PhpUnused
      */
@@ -95,46 +107,17 @@ class Sales_agent extends Secure_Controller
         // From here on NOTHING is written to the session: it would be lost without a word.
         session()->close();
 
-        if (($limited = $this->check_limits($admitted['employee_id'])) instanceof ResponseInterface) {
-            return $limited;
+        $lock = $this->acquire_lock($admitted['employee_id']);
+
+        if ($lock instanceof ResponseInterface) {
+            return $lock;
         }
 
-        $audio = $this->request->getFile('audio');
-        $stt   = ['provider' => null, 'ms' => null];
-
-        if ($audio === null) {
-            $channel   = 'text';
-            $utterance = $this->read_text();
-
-            if ($utterance === '') {
-                return $this->fail('empty');
-            }
-
-            if (mb_strlen($utterance) > self::MAX_TEXT_CHARS) {
-                return $this->fail('too_long');
-            }
-        } else {
-            $channel    = 'voice';
-            $transcript = $this->transcribe($audio, $admitted);
-
-            if ($transcript instanceof ResponseInterface) {
-                return $transcript;
-            }
-
-            [$utterance, $stt] = $transcript;
-
-            if ($utterance === '') {
-                return $this->fail('empty', null, lang('Sales_agent.voice_empty'));
-            }
-
-            $command = $this->voice()->command($utterance);
-
-            if ($command !== null) {
-                return $this->run_command($command, $utterance, $stt, $admitted);
-            }
+        try {
+            return $this->handle_message($admitted);
+        } finally {
+            $this->release_lock($lock);
         }
-
-        return $this->interpret($channel, $utterance, $stt, $admitted);
     }
 
     /**
@@ -394,9 +377,148 @@ class Sales_agent extends Secure_Controller
         return 'sales_agent_' . substr(hash('sha256', (string) db_connect()->getDatabase()), 0, 16) . '_' . $employee_id;
     }
 
+    /**
+     * The name of this employee's lock in this business. MySQL's named locks are server-wide and
+     * employee ids repeat between businesses, so the name carries the schema, hashed to stay inside the
+     * 64 characters a lock name may have ("sa_" + 16 + "_" + up to 10 digits).
+     */
+    public static function lock_name(int $employee_id): string
+    {
+        return 'sa_' . substr(hash('sha256', (string) db_connect()->getDatabase()), 0, 16) . '_' . $employee_id;
+    }
+
+    /**
+     * GET_LOCK without waiting: a second message from the same seller while the first is still being
+     * answered is `throttled`, not queued. The lock belongs to the database connection, so it is also
+     * released if PHP dies half way. A database that cannot answer is "unavailable".
+     */
+    private function acquire_lock(int $employee_id): ResponseInterface|string
+    {
+        try {
+            $name = self::lock_name($employee_id);
+            $row  = db_connect()->query('SELECT GET_LOCK(?, 0) AS acquired', [$name])->getRow();
+
+            if ((int) ($row->acquired ?? 0) !== 1) {
+                return $this->fail('throttled');
+            }
+
+            return $name;
+        } catch (Throwable $e) {
+            $this->log_failure('bloqueo', $e);
+
+            return $this->fail('unavailable');
+        }
+    }
+
+    private function release_lock(string $name): void
+    {
+        try {
+            db_connect()->query('SELECT RELEASE_LOCK(?)', [$name]);
+        } catch (Throwable $e) {
+            $this->log_failure('liberar bloqueo', $e);
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------
     // postMessage, step by step
     // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Steps 4 to 8 of postMessage(), under the lock.
+     *
+     * @param array{employee_id:int, token_hash:?string, dinner_table_id:?int, context:array} $admitted
+     */
+    private function handle_message(array $admitted): ResponseInterface
+    {
+        if (($limited = $this->check_limits($admitted['employee_id'])) instanceof ResponseInterface) {
+            return $limited;
+        }
+
+        $audio = $this->request->getFile('audio');
+
+        if ($audio === null) {
+            $utterance = $this->read_text();
+
+            if ($utterance === '') {
+                return $this->fail('empty');
+            }
+
+            if (mb_strlen($utterance) > self::MAX_TEXT_CHARS) {
+                return $this->fail('too_long');
+            }
+
+            $message_id = $this->reserve($admitted, 'text', $utterance);
+
+            if ($message_id === null) {
+                return $this->fail('unavailable');
+            }
+
+            return $this->interpret($message_id, 'text', $utterance, ['provider' => null, 'ms' => null], $admitted);
+        }
+
+        $transcript = $this->transcribe($audio, $admitted);
+
+        if ($transcript instanceof ResponseInterface) {
+            return $transcript;
+        }
+
+        [$message_id, $utterance, $stt] = $transcript;
+
+        if ($utterance === '') {
+            return $this->fail('empty', null, lang('Sales_agent.voice_empty'));
+        }
+
+        // Said is not shorter than typed: the same cap, so a long dictation never reaches the model.
+        if (mb_strlen($utterance) > self::MAX_TEXT_CHARS) {
+            $this->update_row($message_id, ['error' => 'too_long']);
+
+            return $this->fail('too_long');
+        }
+
+        $command = $this->voice()->command($utterance);
+
+        if ($command !== null) {
+            return $this->run_command($message_id, $command, $utterance, $admitted);
+        }
+
+        return $this->interpret($message_id, 'voice', $utterance, $stt, $admitted);
+    }
+
+    /**
+     * Step 6: the log row of this message, written BEFORE any provider is called, under the open order
+     * of this session (0 when there is none yet; interpret() moves it to the order it opens). The limits
+     * count it from now on, and a call that dies half way is still counted.
+     *
+     * Null when the row cannot be written: then nothing is called, because a call that is not counted is
+     * a call the daily cap cannot stop.
+     *
+     * @param array{employee_id:int, token_hash:?string, dinner_table_id:?int, context:array} $admitted
+     */
+    private function reserve(array $admitted, string $channel, string $utterance): ?int
+    {
+        try {
+            $order_id = 0;
+
+            try {
+                $order    = $this->orders()->current((string) $admitted['token_hash']);
+                $order_id = $order === null ? 0 : self::order_id($order);
+            } catch (Throwable $e) {
+                $this->log_failure('pedido abierto', $e);
+            }
+
+            $message_id = model(Sales_agent_message::class)->log_message([
+                'sales_agent_order_id' => $order_id,
+                'channel'              => $channel,
+                'utterance'            => $utterance,
+            ]);
+
+            return $message_id > 0 ? $message_id : null;
+        } catch (Throwable $e) {
+            $this->log_failure('registro del mensaje', $e);
+
+            return null;
+        }
+    }
 
     /**
      * The typed text, raw (no FILTER_SANITIZE_*: it turns every accented letter into an entity), with
@@ -412,11 +534,15 @@ class Sales_agent extends Secure_Controller
     }
 
     /**
-     * Validates the recording, transcribes it and deletes it right after, before the slow model call.
+     * Validates the recording, logs the call (step 6), transcribes it and deletes it right after, before
+     * the slow model call. The row gets the transcript, whatever it is -- an empty one included: the
+     * provider was paid for it.
+     *
+     * Nothing is logged when nothing is called: a recording refused here, or no speech to text service.
      *
      * @param array{employee_id:int, token_hash:?string, dinner_table_id:?int, context:array} $admitted
      *
-     * @return array{0:string, 1:array{provider:?string, ms:?int}}|ResponseInterface
+     * @return array{0:int, 1:string, 2:array{provider:?string, ms:?int}}|ResponseInterface message id, transcript, provider
      */
     private function transcribe(UploadedFile $audio, array $admitted): array|ResponseInterface
     {
@@ -429,10 +555,20 @@ class Sales_agent extends Secure_Controller
             return $this->fail($error, null, lang('Sales_agent.voice_' . $error));
         }
 
+        $message_id = null;
+
         try {
             $speech = Services::sales_agent_speech_to_text();
 
             if ($speech === null) {
+                @unlink($accepted['path']);
+
+                return $this->fail('unavailable');
+            }
+
+            $message_id = $this->reserve($admitted, 'voice', '');
+
+            if ($message_id === null) {
                 @unlink($accepted['path']);
 
                 return $this->fail('unavailable');
@@ -445,14 +581,16 @@ class Sales_agent extends Secure_Controller
                 @unlink($accepted['path']);
             }
 
-            return [
-                trim((string) ($result['text'] ?? '')),
-                ['provider' => mb_substr((string) ($result['provider'] ?? ''), 0, 20), 'ms' => (int) ($result['ms'] ?? 0)],
-            ];
+            $utterance = trim((string) ($result['text'] ?? ''));
+            $stt       = ['provider' => mb_substr((string) ($result['provider'] ?? ''), 0, 20), 'ms' => (int) ($result['ms'] ?? 0)];
+
+            $this->update_row($message_id, ['utterance' => $utterance, 'stt_provider' => $stt['provider'], 'stt_ms' => $stt['ms']]);
+
+            return [$message_id, $utterance, $stt];
         } catch (Throwable $e) {
             @unlink($accepted['path']);
 
-            return $this->failure('voz a texto', $e, $admitted, 'voice', '', ['provider' => null, 'ms' => null]);
+            return $this->failure('voz a texto', $e, $message_id);
         }
     }
 
@@ -480,10 +618,12 @@ class Sales_agent extends Secure_Controller
      * model. Approving is the panel's job -- it submits the same form as the button, with the state it
      * gets here --; cancelling is done here.
      *
+     * Its row is already written (the transcription was paid for); here it is only filed under the
+     * order the command acts on, when there is one.
+     *
      * @param array{employee_id:int, token_hash:?string, dinner_table_id:?int, context:array} $admitted
-     * @param array{provider:?string, ms:?int}                                                $stt
      */
-    private function run_command(string $command, string $utterance, array $stt, array $admitted): ResponseInterface
+    private function run_command(int $message_id, string $command, string $utterance, array $admitted): ResponseInterface
     {
         try {
             $orders = $this->orders();
@@ -492,7 +632,7 @@ class Sales_agent extends Secure_Controller
 
             if ($order !== null) {
                 $order_id = self::order_id($order);
-                $this->log_row($order_id, 'voice', $utterance, $stt);
+                $this->update_row($message_id, ['sales_agent_order_id' => $order_id]);
 
                 if ($command === 'cancel') {
                     $orders->cancel($order_id);
@@ -513,10 +653,13 @@ class Sales_agent extends Secure_Controller
      * The model, then the order. The order is opened only once the model answered: a failure leaves no
      * empty order behind, and an existing one untouched.
      *
+     * The message row already exists (step 6); here it is filed under the order -- the one it was
+     * reserved under, or the one just opened -- and completed with what the model answered.
+     *
      * @param array{employee_id:int, token_hash:?string, dinner_table_id:?int, context:array} $admitted
      * @param array{provider:?string, ms:?int}                                                $stt
      */
-    private function interpret(string $channel, string $utterance, array $stt, array $admitted): ResponseInterface
+    private function interpret(int $message_id, string $channel, string $utterance, array $stt, array $admitted): ResponseInterface
     {
         $hash     = (string) $admitted['token_hash'];
         $order_id = 0;
@@ -535,9 +678,10 @@ class Sales_agent extends Secure_Controller
                 $order_state = ['lines' => [], 'questions' => []];
             } else {
                 $order_id = self::order_id($order);
-                $recent   = array_map(
+                // This message's own row is already in the table: it is the utterance, not its history.
+                $recent = array_map(
                     static fn (array $row): array => ['channel' => (string) $row['channel'], 'utterance' => (string) $row['utterance']],
-                    model(Sales_agent_message::class)->recent($order_id, self::RECENT_MESSAGES),
+                    model(Sales_agent_message::class)->recent($order_id, self::RECENT_MESSAGES, $message_id),
                 );
             }
 
@@ -549,12 +693,12 @@ class Sales_agent extends Secure_Controller
 
             $rejected = $orders->apply_operations($order_id, $result['operations']);
         } catch (Throwable $e) {
-            return $this->failure('mensaje', $e, $admitted, $channel, $utterance, $stt, $order_id, $result);
+            return $this->failure('mensaje', $e, $message_id, $order_id, $result);
         }
 
         $all_rejected = array_merge($result['malformed'] ?? [], $rejected);
 
-        $this->log_row($order_id, $channel, $utterance, $stt, $result, $all_rejected);
+        $this->complete_row($message_id, $order_id, $result, $all_rejected);
 
         try {
             $state = $orders->state($order_id, $admitted['context']);
@@ -591,60 +735,60 @@ class Sales_agent extends Secure_Controller
     }
 
     /**
-     * Logs the failed exchange (it cost a call, so it counts against the daily cap) and answers
-     * "unavailable". The stored and logged error is the exception's message, which the clients already
-     * redact, redacted once more here, and cut to the column.
+     * Writes the error into the message's row (the call was paid for, and the row already counts against
+     * the limits) and answers "unavailable". The stored and logged error is the exception's message,
+     * which the clients already redact, redacted once more here, and cut to the column.
      *
-     * @param array{employee_id:int, token_hash:?string, dinner_table_id:?int, context:array} $admitted
-     * @param array{provider:?string, ms:?int}                                                $stt
+     * $order_id 0 leaves the row under the order it was reserved under (the open one of this session,
+     * or none). A null $message_id is a failure before the row was written: only the application log.
      */
-    private function failure(string $where, Throwable $e, array $admitted, string $channel, string $utterance, array $stt, int $order_id = 0, ?array $result = null): ResponseInterface
+    private function failure(string $where, Throwable $e, ?int $message_id, int $order_id = 0, ?array $result = null): ResponseInterface
     {
         $error = $this->log_failure($where, $e);
 
-        if ($order_id === 0) {
-            // The failure may come before the order was looked up (speech to text): log it under the
-            // open order of this session when there is one, and under 0 otherwise.
-            try {
-                $order    = $this->orders()->current((string) $admitted['token_hash']);
-                $order_id = $order === null ? 0 : self::order_id($order);
-            } catch (Throwable) {
-                $order_id = 0;
-            }
+        if ($message_id !== null) {
+            $this->complete_row($message_id, $order_id, $result, [], $error);
         }
-
-        $this->log_row($order_id, $channel, $utterance, $stt, $result, [], $error);
 
         return $this->fail('unavailable');
     }
 
     /**
-     * One row of sales_agent_messages. Never throws: a log that cannot be written is reported to the
-     * application log and the seller still gets the answer.
+     * Completes the message's row with what the model answered (or the error), and files it under the
+     * order when $order_id is not 0.
      *
-     * @param array{provider:?string, ms:?int} $stt
-     * @param list<array>                      $rejected
+     * @param list<array> $rejected
      */
-    private function log_row(int $order_id, string $channel, string $utterance, array $stt, ?array $result = null, array $rejected = [], ?string $error = null): void
+    private function complete_row(int $message_id, int $order_id, ?array $result, array $rejected = [], ?string $error = null): void
+    {
+        $usage  = is_array($result['usage'] ?? null) ? $result['usage'] : null;
+        $fields = [
+            'model_output'  => $result === null ? null : (string) ($result['raw'] ?? ''),
+            'rejected_ops'  => $rejected === [] ? null : (string) json_encode($rejected, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE),
+            'model'         => $usage === null ? null : mb_substr((string) $usage['model'], 0, 40),
+            'model_ms'      => $usage === null ? null : (int) $usage['ms'],
+            'input_tokens'  => $usage === null ? null : (int) $usage['input_tokens'],
+            'cached_tokens' => $usage === null ? null : (int) $usage['cached_tokens'],
+            'output_tokens' => $usage === null ? null : (int) $usage['output_tokens'],
+            'error'         => $error === null ? null : mb_substr($error, 0, 255),
+        ];
+
+        if ($order_id !== 0) {
+            $fields['sales_agent_order_id'] = $order_id;
+        }
+
+        $this->update_row($message_id, $fields);
+    }
+
+    /**
+     * Changes the message's row. Never throws: a log that cannot be written is reported to the
+     * application log and the seller still gets the answer -- the row itself, written before the call,
+     * already counts against the limits.
+     */
+    private function update_row(int $message_id, array $fields): void
     {
         try {
-            $usage = is_array($result['usage'] ?? null) ? $result['usage'] : null;
-
-            model(Sales_agent_message::class)->log_message([
-                'sales_agent_order_id' => $order_id,
-                'channel'              => $channel,
-                'utterance'            => $utterance,
-                'model_output'         => $result === null ? null : (string) ($result['raw'] ?? ''),
-                'rejected_ops'         => $rejected === [] ? null : (string) json_encode($rejected, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE),
-                'stt_provider'         => $stt['provider'],
-                'stt_ms'               => $stt['ms'],
-                'model'                => $usage === null ? null : mb_substr((string) $usage['model'], 0, 40),
-                'model_ms'             => $usage === null ? null : (int) $usage['ms'],
-                'input_tokens'         => $usage === null ? null : (int) $usage['input_tokens'],
-                'cached_tokens'        => $usage === null ? null : (int) $usage['cached_tokens'],
-                'output_tokens'        => $usage === null ? null : (int) $usage['output_tokens'],
-                'error'                => $error === null ? null : mb_substr($error, 0, 255),
-            ]);
+            model(Sales_agent_message::class)->update_message($message_id, $fields);
         } catch (Throwable $e) {
             $this->log_failure('registro del mensaje', $e);
         }
