@@ -226,11 +226,14 @@ cambian. **No se construye en el piloto.**
   contrato de §5.2 es el mismo.
 - Sin `temperature` ni `top_p`: los modelos actuales los rechazan.
 - `maxTokens` holgado (4.000): cortar la respuesta a la mitad obliga a repetir la llamada.
-- Tiempo máximo corto y un solo reintento: pasado el límite, el panel dice que el agente no está
-  disponible. Una espera larga en la caja es peor que un «sigue por la caja». Topes: 10 s para la
-  voz a texto y 15 s para el modelo. PHP bajo Apache corta la petición a los 30 s
-  (`max_execution_time` por defecto; `docker/php/conf.d/zz-casaletto.ini` no lo cambia), así que
-  `sales_agent/message` fija `set_time_limit(45)` para que un reintento no deje una página a medias.
+- Tiempo máximo corto y **sin reintentos**: pasado el límite, el panel dice que el agente no está
+  disponible. Una espera larga en la caja es peor que un «sigue por la caja». Topes **totales** por
+  petición (no solo de conexión): 10 s para la voz a texto y 15 s para el modelo; en el peor caso,
+  25 s. Los reintentos del SDK van en 0: los SDK oficiales reintentan dos veces por defecto, y 15 s
+  se volverían 45.
+  Esos topes del cliente HTTP son el único límite real en reloj: en Linux `max_execution_time` y
+  `set_time_limit()` no cuentan el tiempo que el proceso pasa esperando la red, y Traefik no corta;
+  por encima solo queda el `Timeout 300` de Apache (corrección de infraestructura, 2026-12-02).
 - `stop_reason` se revisa antes de leer el contenido: `refusal` y `max_tokens` se tratan como fallo
   del mensaje, sin tocar el pedido.
 
