@@ -3,15 +3,30 @@
 namespace App\Models;
 
 use CodeIgniter\Model;
+use Config\OSPOS;
+use Throwable;
 
 /**
  * The log of what was said to the sales agent, and what came back. It is the audit trail, the
- * conversation memory the interpreter reads, and the counter behind the business's daily cap.
+ * conversation memory the interpreter reads, and the counter behind the business's daily cap and the
+ * employee's per-minute one.
+ *
+ * It is kept sales_agent_retention_days (90 by default) and no longer: what a seller says is free text
+ * tied to the employee, and can carry a customer's data (Ley 1581 de 2012). Every insert deletes the
+ * expired rows (purge_expired()).
  *
  * See docs/Tecnico/agente-de-ventas-contratos.md sections 2 and 4.
  */
 class Sales_agent_message extends Model
 {
+    public const DEFAULT_RETENTION_DAYS = 90;
+
+    /**
+     * Expired rows deleted per insert. A business logs at most its daily cap a day, so this keeps up
+     * with any backlog while bounding the work one request does.
+     */
+    public const PURGE_BATCH = 500;
+
     protected $table            = 'sales_agent_messages';
     protected $primaryKey       = 'sales_agent_message_id';
     protected $useAutoIncrement = true;
@@ -62,7 +77,55 @@ class Sales_agent_message extends Model
             $row['error'] = mb_substr((string) $row['error'], 0, 255);
         }
 
-        return (int) $this->insert($row, true);
+        $id = (int) $this->insert($row, true);
+
+        $this->purge_expired();
+
+        return $id;
+    }
+
+    /**
+     * Days a row is kept: sales_agent_retention_days, at least 1. A missing or unreadable key is the
+     * seeded 90.
+     */
+    public function retention_days(): int
+    {
+        try {
+            $value = trim((string) (config(OSPOS::class)->settings['sales_agent_retention_days'] ?? '90'));
+        } catch (Throwable) {
+            $value = '';
+        }
+
+        return preg_match('/^\d{1,5}$/', $value) === 1 && (int) $value >= 1 ? (int) $value : self::DEFAULT_RETENTION_DAYS;
+    }
+
+    /**
+     * Deletes the rows older than the retention, at most PURGE_BATCH per call, oldest first, through
+     * the created_at index. Called on every insert: a business that writes keeps its log trimmed, and
+     * one that writes nothing has nothing new to trim. No cron and no service.
+     *
+     * Never throws: the message that was just logged is what matters, and a purge that failed is tried
+     * again on the next one.
+     *
+     * @return int rows deleted
+     */
+    public function purge_expired(): int
+    {
+        try {
+            $cutoff = date('Y-m-d H:i:s', time() - $this->retention_days() * 86400);
+
+            // A plain DELETE … ORDER BY … LIMIT: the query builder's delete() has no ORDER BY.
+            $this->db->query(
+                'DELETE FROM ' . $this->db->prefixTable($this->table) . ' WHERE created_at < ? ORDER BY created_at LIMIT ' . self::PURGE_BATCH,
+                [$cutoff],
+            );
+
+            return $this->db->affectedRows();
+        } catch (Throwable $e) {
+            log_message('error', 'Agente de ventas (retención): ' . $e->getMessage());
+
+            return 0;
+        }
     }
 
     /**

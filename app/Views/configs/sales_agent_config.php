@@ -2,8 +2,9 @@
 /**
  * Sales agent configuration.
  *
- * The business's switch, the daily message cap and the quantity above which a proposed line is
- * highlighted. The switch alone does not show the agent: the employee also needs the «Agente de
+ * The business's switch, the daily message cap, the quantity above which a proposed line is
+ * highlighted and the days the message log is kept (Ley 1581: what a seller says can carry a
+ * customer's data, and is not kept for ever). The switch alone does not show the agent: the employee also needs the «Agente de
  * ventas» permission under Sales, and the server a model key. When the key is missing the tab says
  * so, instead of leaving an administrator wondering why the panel never appears.
  *
@@ -94,6 +95,25 @@ if (ctype_digit($daily_limit) && (int) $daily_limit > $max_daily) {
                 </div>
                 <div class="col-xs-6">
                     <span class="help-block"><?= esc(lang('Config.sales_agent_quantity_alert_help')) ?></span>
+                </div>
+            </div>
+
+            <div class="form-group form-group-sm">
+                <?= form_label(lang('Config.sales_agent_retention_days'), 'sales_agent_retention_days', ['class' => 'control-label col-xs-2']) ?>
+                <div class="col-xs-2">
+                    <?= form_input([
+                        'name'      => 'sales_agent_retention_days',
+                        'id'        => 'sales_agent_retention_days',
+                        'class'     => 'form-control input-sm',
+                        'inputmode' => 'numeric',
+                        'maxlength' => 4,
+                        'min'       => 1,
+                        'max'       => 3650,
+                        'value'     => (string) ($config['sales_agent_retention_days'] ?? '90'),
+                    ]) ?>
+                </div>
+                <div class="col-xs-6">
+                    <span class="help-block"><?= esc(lang('Config.sales_agent_retention_days_help')) ?></span>
                 </div>
             </div>
 

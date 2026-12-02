@@ -442,6 +442,24 @@ final class SalesAgentControllerTest extends CIUnitTestCase
     }
 
     /**
+     * Ley 1581: a message logged trims what is older than the business's retention, with no cron.
+     */
+    public function testAMessageTrimsTheLogPastItsRetention(): void
+    {
+        $this->given(['sales_agent_retention_days' => '90']);
+        $this->logRows(3, 2, 91 * 86400);
+        $this->logRows(3, 1, 89 * 86400);
+
+        $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok']);
+
+        $left = $this->db->table('sales_agent_messages')
+            ->where('sales_agent_message_id >', $this->maxMessageId)
+            ->where('employee_id', 3)
+            ->countAllResults();
+        $this->assertSame(1, $left, 'The two rows past 90 days are gone; the one inside is kept.');
+    }
+
+    /**
      * Every message, typed or said, is counted for the employee who sent it.
      */
     public function testTheMinuteLimitCountsVoiceToo(): void

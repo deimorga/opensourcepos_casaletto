@@ -8,6 +8,7 @@ use App\Database\Migrations\Migration_AddSalesAgent;
 use App\Database\Migrations\Migration_AddSalesAgentConfigKeys;
 use App\Database\Migrations\Migration_AddSalesAgentMessageEmployee;
 use App\Database\Migrations\Migration_AddSalesAgentPermission;
+use App\Database\Migrations\Migration_AddSalesAgentRetentionKey;
 use App\Models\Sales_agent_message;
 use App\Models\Sales_agent_order;
 use App\Models\Sales_agent_order_line;
@@ -208,6 +209,33 @@ final class SalesAgentMigrationTest extends CIUnitTestCase
         $this->assertNull($this->setting('sales_agent_daily_limit'), 'An untouched default goes away.');
     }
 
+    /**
+     * The message log is kept 90 days unless the business says otherwise (Ley 1581).
+     */
+    public function testTheRetentionIsSeededAt90Days(): void
+    {
+        $this->assertSame('90', $this->setting('sales_agent_retention_days'));
+    }
+
+    public function testTheRetentionMigrationNeverOverwritesAndGoesDownCleanly(): void
+    {
+        $db = Database::connect();
+
+        $db->table('app_config')->replace(['key' => 'sales_agent_retention_days', 'value' => '30']);
+        $this->runQuietly(new Migration_AddSalesAgentRetentionKey());
+        $this->assertSame('30', $this->setting('sales_agent_retention_days'), 'A configured value is data.');
+
+        $this->runQuietly(new Migration_AddSalesAgentRetentionKey(), 'down');
+        $this->assertSame('30', $this->setting('sales_agent_retention_days'), 'down() keeps a changed value.');
+
+        $db->table('app_config')->where('key', 'sales_agent_retention_days')->delete();
+        $this->runQuietly(new Migration_AddSalesAgentRetentionKey());
+        $this->assertSame('90', $this->setting('sales_agent_retention_days'), 'A missing key is seeded.');
+
+        $this->runQuietly(new Migration_AddSalesAgentRetentionKey(), 'down');
+        $this->assertNull($this->setting('sales_agent_retention_days'), 'An untouched default goes away.');
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Permission
     // ---------------------------------------------------------------------------------------------
@@ -242,6 +270,7 @@ final class SalesAgentMigrationTest extends CIUnitTestCase
         $this->runQuietly(new Migration_AddSalesAgentConfigKeys());
         $this->runQuietly(new Migration_AddSalesAgentPermission());
         $this->runQuietly(new Migration_AddSalesAgentMessageEmployee());
+        $this->runQuietly(new Migration_AddSalesAgentRetentionKey());
 
         foreach ($before as $table => $count) {
             $this->assertSame($count, $db->table($table)->countAllResults(), "Re-running the migrations changed {$table}.");

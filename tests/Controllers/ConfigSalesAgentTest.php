@@ -270,7 +270,48 @@ final class ConfigSalesAgentTest extends CIUnitTestCase
         $this->assertDoesNotMatchRegularExpression('/<input[^>]*name="sales_agent_enable"[^>]*checked/', $html);
         $this->assertMatchesRegularExpression('/<input[^>]*name="sales_agent_daily_limit"[^>]*value="300"/', $html);
         $this->assertMatchesRegularExpression('/<input[^>]*name="sales_agent_quantity_alert"[^>]*value="20"/', $html);
+        $this->assertMatchesRegularExpression('/<input[^>]*name="sales_agent_retention_days"[^>]*value="90"/', $html);
         $this->assertStringContainsString('config/saveSalesAgent', $html);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Retention (Ley 1581)
+    // ---------------------------------------------------------------------------------------------
+
+    public function testTheRetentionIsSaved(): void
+    {
+        $this->given(['sales_agent_retention_days' => '90']);
+
+        $result = $this->save(['sales_agent_daily_limit' => '300', 'sales_agent_quantity_alert' => '20', 'sales_agent_retention_days' => '30']);
+
+        $this->assertTrue($result['success']);
+        $this->seeInDatabase('app_config', ['key' => 'sales_agent_retention_days', 'value' => '30']);
+
+        $this->assertTrue($this->save(['sales_agent_daily_limit' => '300', 'sales_agent_quantity_alert' => '20', 'sales_agent_retention_days' => '1'])['success'], 'One day is the minimum.');
+        $this->assertTrue($this->save(['sales_agent_daily_limit' => '300', 'sales_agent_quantity_alert' => '20', 'sales_agent_retention_days' => '3650'])['success']);
+    }
+
+    public function testABadRetentionIsRefusedAndNothingIsSaved(): void
+    {
+        $this->given(['sales_agent_enable' => '0', 'sales_agent_retention_days' => '90']);
+
+        foreach (['0', '', '-1', '1,5', 'siempre', '3651'] as $value) {
+            $result = $this->save(['sales_agent_enable' => 'sales_agent_enable', 'sales_agent_daily_limit' => '300', 'sales_agent_quantity_alert' => '20', 'sales_agent_retention_days' => $value]);
+
+            $this->assertFalse($result['success'], "«{$value}» must be refused.");
+            $this->assertSame(lang('Config.sales_agent_retention_days_invalid'), $result['message']);
+        }
+
+        $this->seeInDatabase('app_config', ['key' => 'sales_agent_retention_days', 'value' => '90']);
+        $this->seeInDatabase('app_config', ['key' => 'sales_agent_enable', 'value' => '0']);
+    }
+
+    public function testTheTabShowsTheSavedRetention(): void
+    {
+        $html = view('configs/sales_agent_config', ['config' => ['sales_agent_retention_days' => '45'], 'sales_agent_has_ai' => true]);
+
+        $this->assertMatchesRegularExpression('/<input[^>]*name="sales_agent_retention_days"[^>]*value="45"/', $html);
+        $this->assertMatchesRegularExpression('/<input[^>]*name="sales_agent_retention_days"[^>]*min="1"/', $html);
     }
 
     public function testTheTabShowsWhatIsSaved(): void
@@ -343,7 +384,7 @@ final class ConfigSalesAgentTest extends CIUnitTestCase
         foreach (['en', 'es-MX', 'es-ES'] as $locale) {
             $texts = require APPPATH . "Language/{$locale}/Config.php";
 
-            foreach (['sales_agent', 'sales_agent_configuration', 'sales_agent_enable', 'sales_agent_enable_help', 'sales_agent_daily_limit', 'sales_agent_daily_limit_help', 'sales_agent_daily_limit_invalid', 'sales_agent_quantity_alert', 'sales_agent_quantity_alert_help', 'sales_agent_quantity_alert_invalid', 'sales_agent_no_ai', 'sales_agent_not_allowed', 'sales_agent_daily_limit_ceiling'] as $key) {
+            foreach (['sales_agent', 'sales_agent_configuration', 'sales_agent_enable', 'sales_agent_enable_help', 'sales_agent_daily_limit', 'sales_agent_daily_limit_help', 'sales_agent_daily_limit_invalid', 'sales_agent_quantity_alert', 'sales_agent_quantity_alert_help', 'sales_agent_quantity_alert_invalid', 'sales_agent_no_ai', 'sales_agent_not_allowed', 'sales_agent_daily_limit_ceiling', 'sales_agent_retention_days', 'sales_agent_retention_days_help', 'sales_agent_retention_days_invalid'] as $key) {
                 $this->assertNotSame('', (string) ($texts[$key] ?? ''), "{$locale}/Config.php lacks {$key}");
             }
         }
@@ -397,6 +438,9 @@ final class ConfigSalesAgentTest extends CIUnitTestCase
     private function save(array $post): array
     {
         $this->resetSession();
+
+        // The form always sends the retention; a test that is not about it gets the default.
+        $post += ['sales_agent_retention_days' => '90'];
 
         $response = $this->post('/config/saveSalesAgent', $post);
         $response->assertStatus(200);

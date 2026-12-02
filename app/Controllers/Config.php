@@ -1014,8 +1014,9 @@ class Config extends Secure_Controller
     }
 
     /**
-     * Saves the sales agent tab: the business's switch, the daily message cap and the quantity above
-     * which a proposed line is highlighted. Used in app/Views/configs/sales_agent_config.php.
+     * Saves the sales agent tab: the business's switch, the daily message cap, the quantity above
+     * which a proposed line is highlighted and the days the message log is kept. Used in
+     * app/Views/configs/sales_agent_config.php.
      *
      * The switch is always written as an explicit '1' or '0', same reason as postSaveOrderTickets().
      * The two numbers are whole numbers typed by an administrator: anything else is refused, not
@@ -1045,10 +1046,18 @@ class Config extends Secure_Controller
             return $this->response->setJSON(['success' => false, 'message' => lang('Config.sales_agent_quantity_alert_invalid')]);
         }
 
+        // Days the message log is kept (Ley 1581): at least one, at most ten years.
+        $retention_days = trim((string) $this->request->getPost('sales_agent_retention_days'));
+
+        if (preg_match('/^\d{1,4}$/', $retention_days) !== 1 || (int) $retention_days < 1 || (int) $retention_days > 3650) {
+            return $this->response->setJSON(['success' => false, 'message' => lang('Config.sales_agent_retention_days_invalid')]);
+        }
+
         $batch_save_data = [
             'sales_agent_enable'         => $this->request->getPost('sales_agent_enable') != null ? '1' : '0',
             'sales_agent_daily_limit'    => (string) (int) $daily_limit,
-            'sales_agent_quantity_alert' => (string) (int) $quantity_alert
+            'sales_agent_quantity_alert' => (string) (int) $quantity_alert,
+            'sales_agent_retention_days' => (string) (int) $retention_days
         ];
 
         $success = $this->appconfig->batch_save($batch_save_data);
