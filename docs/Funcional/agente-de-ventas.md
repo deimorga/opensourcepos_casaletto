@@ -1,7 +1,7 @@
 # Alcance funcional — Agente de ventas: vender hablando o escribiendo
 
-> **Estado (2026-12-01):** **diseño propuesto, sin construir.** Recoge lo que el dueño definió el
-> 2026-11-07 y el 2026-12-01. Lo que está marcado «propuesto» lo propone este documento y espera su
+> **Estado (2026-12-02):** **diseño aprobado para construir; en construcción.** Recoge lo que el
+> dueño definió el 2026-11-07 y el 2026-12-01. Lo que está marcado «propuesto» lo propone este documento y espera su
 > visto bueno; lo marcado «decidido» ya lo dijo él. Nada de esto existe todavía en ningún negocio.
 >
 > Documento hermano: `docs/Tecnico/agente-de-ventas.md`. El punto de partida fue
@@ -38,7 +38,7 @@ una tabla y necesita el ancho; y este sistema mantiene una sola línea visual.)*
 
 ### 3.2 Hablar
 
-El vendedor **mantiene presionado** el botón del micrófono (o una tecla), dice el pedido y suelta.
+El vendedor **mantiene presionado** el botón del micrófono (o la tecla F9), dice el pedido y suelta.
 Mientras lo mantiene, un indicador muestra que el micrófono está oyendo. Al soltar, el sistema
 escribe en pantalla **lo que entendió**, para que el vendedor lo vea antes de cualquier otra cosa.
 
@@ -110,9 +110,13 @@ responde o se omite ese producto.
 no tiene forma de aprobar por su cuenta. Es como una transacción lista en memoria: el «guardar» lo
 da una persona.
 
-*(Propuesto: aprobar con el botón, con Enter, o diciendo únicamente la palabra «aprobar» —o
-«confirmar»— con el micrófono presionado. Una frase más larga que contenga esa palabra no aprueba:
-se toma como una instrucción más. Igual con «cancelar».)*
+*(Propuesto: aprobar con el botón, o diciendo únicamente la palabra «aprobar» —o «confirmar»— con
+el micrófono presionado. Una frase más larga que contenga esa palabra no aprueba: se toma como una
+instrucción más. Igual con «cancelar». **Enter no aprueba:** el lector de códigos de barras pulsa
+Enter después de cada lectura, y un pedido se cargaría sin que nadie lo mirara.)*
+
+El total que muestra el punto de control es **exactamente** lo que el pedido le suma a la cuenta,
+con impuestos y combos calculados como los calcula la caja.
 
 ### 3.6 Qué hace «Aprobar»
 
@@ -207,7 +211,7 @@ entra nada.
    propone un tope diario de uso por negocio en cualquier caso.
 2. **Con qué proveedor de voz a texto.** Hay varios buenos y baratos; cuál entiende mejor los
    nombres de la carta de Casaletto, con el ruido del local, **solo se sabe probando**. Antes de
-   construir se propone una prueba corta con frases grabadas en el local (§7, Entrega 0), pasando
+   salir al piloto se hace una prueba corta con frases grabadas en el local (§7, Entrega 3), pasando
    las mismas grabaciones por tres proveedores (Deepgram, ElevenLabs y AssemblyAI). Los tres regalan
    saldo para probar, y con cualquiera la voz cuesta alrededor de USD 1 al mes: gana el que mejor
    entienda, no el más barato.
@@ -221,10 +225,10 @@ entra nada.
 
 | Entrega | Qué trae | Qué ve el negocio |
 |---|---|---|
-| **0. Prueba de voz y de velocidad** | Grabar unas 40 frases reales en Casaletto con el micrófono que se va a usar; medir qué proveedor las entiende mejor y cuánto tarda el agente con la carta real. | Nada. Sale un informe con la recomendación. |
-| **1. El agente por texto** | Panel, pedido propuesto, aprobar / modificar / cancelar, carga a la cuenta, registro. | Nada todavía: se prueba en staging. |
-| **2. La voz** | Micrófono, mantener para hablar, voz a texto. | **El piloto empieza aquí**, con texto y voz juntos (D3), en Casaletto. |
-| **3. El cobro** (la meta, D6) | El agente recibe el pago, muestra el segundo punto de control y cierra la venta. | Se define con lo que enseñe el piloto. |
+| **1. El agente, completo, en modo simulado** | Panel, pedido propuesto, aprobar / modificar / cancelar, carga a la cuenta, registro, micrófono y mantener para hablar. Todavía sin los servicios de pago: el agente «entiende» con un simulador. | El dueño lo prueba en staging y confirma cómo se ve y cómo se usa. No hace falta abrir ninguna cuenta. |
+| **2. El modelo real** | Se conecta Claude (Haiku 5.5) y se mide con frases reales sobre la carta de Casaletto. | Se prueba en staging, por texto. Hace falta la cuenta de Anthropic. |
+| **3. La voz real** | Grabar unas 40 frases en Casaletto con el micrófono que se va a usar; pasarlas por tres proveedores; conectar el que mejor entienda. | **El piloto empieza aquí**, con texto y voz juntos (D3), en Casaletto. |
+| **4. El cobro** (la meta, D6) | El agente recibe el pago, muestra el segundo punto de control y cierra la venta. | Se define con lo que enseñe el piloto. |
 
 El piloto se mide con tres números: cuántos pedidos dictados se aprueban sin corregir, cuánto tarda
 el agente en responder, y cuántas veces el cajero abandona el agente y termina por la caja.

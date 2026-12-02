@@ -1,8 +1,10 @@
 # Diseño técnico — Agente de ventas: vender hablando o escribiendo
 
-> **Estado (2026-12-01):** **diseño propuesto, sin construir.** No hay código, migraciones ni
-> dependencias nuevas todavía. Las referencias a archivos y líneas son del código en `develop` a esa
-> fecha (`8dbe96a37`). Lo que hay que medir o confirmar antes de escribir código está en §15.
+> **Estado (2026-12-02):** **diseño aprobado para construir; en construcción en la rama
+> `feat/sales_agent`.** Las referencias a archivos y líneas son del código en `develop` al
+> 2026-12-01 (`8dbe96a37`). El 2026-12-02 se contrastó el diseño con el código y se corrigieron
+> cinco puntos (§15, «Correcciones»). Los contratos que siguen los agentes que construyen están en
+> `docs/Tecnico/agente-de-ventas-contratos.md`.
 >
 > Alcance y decisiones de negocio en `docs/Funcional/agente-de-ventas.md`.
 
@@ -96,7 +98,7 @@ construir; esto fija qué se guarda y por qué.
 |---|---|---|
 | `sales_agent_order_id` | int PK | |
 | `employee_id` | int | Quién lo armó. |
-| `session_hash` | char(64) | SHA-256 del id de sesión: un pedido solo lo ve y lo aprueba la sesión que lo creó. |
+| `session_token_hash` | char(64) | SHA-256 de un testigo aleatorio guardado en la sesión (`sales_agent_token`): un pedido solo lo ve y lo aprueba la sesión que lo creó. **No** es el id de la sesión, que se regenera cada 5 minutos (`Config\Session::$timeToUpdate = 300`) y dejaría huérfano el pedido. |
 | `dinner_table_id` | int null | La cuenta para la que se armó (§7.2). |
 | `sale_id` | int null | La venta a la que terminó perteneciendo (§7.4). |
 | `status` | tinyint | `open` (armándose o mostrado), `applied`, `cancelled`, `expired`, `failed`. |
@@ -219,7 +221,7 @@ cambian. **No se construye en el piloto.**
 - Esfuerzo bajo (`effort: low`). En ese modelo el razonamiento viene encendido y cuenta contra
   `maxTokens`; con esfuerzo bajo piensa menos y puede no pensar en una frase simple. La respuesta
   puede empezar con un bloque de razonamiento, así que se lee por tipo de bloque, no por posición.
-- Que sea el más barato no lo exime de la prueba: la Entrega 0 mide si empareja bien los nombres
+- Que sea el más barato no lo exime de la prueba: la medición previa al piloto mide si empareja bien los nombres
   de la carta. Si se queda corto, se cambia la variable a `claude-sonnet-5-5` sin tocar código; el
   contrato de §5.2 es el mismo.
 - Sin `temperature` ni `top_p`: los modelos actuales los rechazan.
@@ -242,8 +244,12 @@ sesiones guardado fuera. Si el dueño prefiere esa vía, se revisa.
 - `navigator.mediaDevices.getUserMedia({audio: {echoCancellation, noiseSuppression,
   autoGainControl}})` y `MediaRecorder` en `audio/webm;codecs=opus`. Exige HTTPS, que los negocios
   ya tienen.
-- **Pulsar para hablar:** se graba mientras el botón (o la tecla) está presionado; al soltar se
-  envía. Mínimo 0,4 s (un toque accidental no envía nada), máximo 30 s.
+- **Pulsar para hablar:** se graba mientras el botón (o la tecla **F9**) está presionado; al soltar
+  se envía. Mínimo 0,4 s (un toque accidental no envía nada), máximo 30 s. La tecla no puede ser
+  `ALT+1…9`: están todas tomadas por los atajos de la caja y cada negocio las configura
+  (`Sale_lib.php:27-38`). El panel escucha con `addEventListener`, ignora la repetición automática
+  de la tecla (`event.repeat`) y no deja que un `ESC` dentro del panel llegue al atajo de la caja
+  que cancela la venta (`register.php:1659-1702`).
 - Un indicador de nivel mientras se graba: el vendedor ve que el micrófono oye.
 - El audio va como archivo en el mismo `POST sales_agent/message`. Diez segundos en Opus son unas
   decenas de KB.
@@ -251,7 +257,7 @@ sesiones guardado fuera. Si el dueño prefiere esa vía, se revisa.
   Windows, macOS y Linux traen el controlador. El navegador usa el dispositivo de entrada
   predeterminado del sistema; el permiso se concede una vez por dominio y queda guardado.
 - Qué micrófono: uno direccional (cardioide) cerca de la boca del vendedor. Uno omnidireccional de
-  sala recoge el comedor entero. Se valida en la Entrega 0 con el aparato real.
+  sala recoge el comedor entero. Se valida en la medición previa al piloto con el aparato real.
 
 ### 6.2 Voz a texto
 
@@ -280,7 +286,7 @@ Un pedido dictado son unos 15 segundos de audio entre todos sus mensajes: con cu
 entre 0,1 y 0,15 centavos de dólar. El precio no decide.
 
 **Ninguna fuente consultada trae cifras de precisión en español**, y menos con nombres de carta y
-ruido de restaurante. Por eso el proveedor no se elige aquí: se elige en la Entrega 0, pasando
+ruido de restaurante. Por eso el proveedor no se elige aquí: se elige en la medición previa al piloto, pasando
 **las mismas grabaciones de Casaletto por Deepgram, ElevenLabs y AssemblyAI**. Los tres dan con qué
 probar sin pagar, y gana el que mejor entienda la carta.
 
@@ -308,6 +314,11 @@ No pasan por el modelo. La transcripción se normaliza (minúsculas, sin tildes 
 compara **completa** con una lista corta: `aprobar`, `aprobado`, `confirmar`, `confirmado`;
 `cancelar`. Si coincide entera, el panel ejecuta la misma acción que el botón. «Aprobar y agrega un
 agua» no coincide y va al modelo como una instrucción cualquiera, que no puede aprobar (§2.3).
+
+**No hay «aprobar con Enter» global.** El lector de códigos de barras escribe y pulsa Enter en el
+campo que tenga el foco (`register.php:1421`); un Enter suelto que aprobara cargaría un pedido que
+nadie miró. Enter aprueba únicamente cuando el foco está en el botón «Aprobar», que es lo que hace
+cualquier botón.
 
 ## 7. Cargar a la cuenta (`apply`)
 
@@ -348,13 +359,30 @@ Es el mismo patrón de `_sync_order_ticket()`.
 «Agregar con la lógica de la caja» es lo que hoy hace `Order_ticket_register::add_line()`: un
 artículo normal con `add_item()`; un combo con su artículo representativo en `PRICE_MODE_KIT` y sus
 componentes con `add_item_kit()`, pasando la cantidad como multiplicador. Esa función se **extrae a
-un lugar común** y la usan comandas y el agente, con dos diferencias para el agente: no incluye
-artículos borrados, y aplica el descuento efectivo (`_effective_discount()`), como cuando el cajero
-digita.
+un lugar común** (`Register_line_adder`) y la usan comandas y el agente, con dos diferencias para el
+agente: no incluye artículos borrados, y aplica el descuento efectivo (el del negocio o el del
+cliente elegido, combinado con el del combo como en `Sales::postAdd()` :755-762), como cuando el
+cajero digita. `_effective_discount()` es privado de `Sales` y depende de su estado: `Sales` calcula
+el descuento y se lo pasa a la librería.
+
+**El id viaja marcado.** `Sale_lib::add_item()` resuelve lo que recibe con
+`Item::get_info_by_id_or_number()`, que busca **primero por código impreso** y solo después por id
+(`Item.php:752-784`). Un `7` desnudo carga el producto cuyo código es «7», no el producto 7: el
+vendedor aprobaría una cosa y entraría otra. La función común pasa siempre `Item::id_token($id)`
+(«`ID 7`», `Item.php:672`). Comandas pasaba el id desnudo (`Order_ticket_register.php:224`) y tenía
+ese mismo defecto latente; queda corregido con la extracción, con su prueba.
 
 El precio que entra a la cuenta es el del catálogo en ese instante. Si no coincide con
 `unit_price_shown`, la carga se rechaza antes de tocar el carrito y el pedido se vuelve a mostrar con
 el precio nuevo: la caja no carga un total que el vendedor no vio.
+
+**El total del punto de control es exacto, no una suma de líneas.** En un combo con
+`PRICE_OPTION_ALL` o `KIT_STOCK` los componentes también llevan precio (`Sale_lib.php:1479-1486`), y
+los impuestos excluidos se suman aparte. Se calcula como lo hace
+`Presale_register::register_charge()` (:276-318): un `Sale_lib` en memoria (subclase anónima con el
+carrito en una propiedad, sin tocar la sesión), sembrado con una copia del carrito de la cuenta, al
+que se le agregan las líneas del pedido con la función común; el total del pedido es el total de
+después menos el de antes. La misma cuenta sirve para detectar que un precio cambió.
 
 Los avisos de existencias de cada línea se juntan en el aviso de la pantalla, como hoy.
 
@@ -377,8 +405,17 @@ resuelve al cerrar la venta, y `Sale_lib::clear_all()` la limpia.
 | `POST sales_agent/cancel` | Canceló el pedido. | No |
 | `POST sales/agentApply` | Aprueba y carga a la cuenta. Responde el HTML de la caja. | No |
 
-Todas son POST, así que todas pasan por el filtro CSRF; el envoltorio de `$.ajax` de
-`partial/header_js.php` ya agrega el testigo.
+Todas son POST, así que todas pasan por el filtro CSRF. El envoltorio de `$.ajax` de
+`partial/header_js.php` (:53-60) agrega el testigo **solo** cuando los datos son una cadena o un
+objeto simple; la subida de audio va en un `FormData`, y ahí el panel agrega el testigo a mano
+(`csrf_form_base()`).
+
+No hace falta tocar `app/Config/Routes.php`: el enrutado automático resuelve `sales_agent/<acción>`
+y `sales/agentApply` como resuelve las demás pantallas.
+
+Una sesión vencida, un permiso retirado o un CSRF fallido **no responden JSON**: `Secure_Controller`
+y el filtro redirigen al inicio de sesión. El panel trata cualquier respuesta que no sea JSON como
+«vuelve a entrar» y no como un error del agente.
 
 ### 8.2 La sesión no se queda bloqueada
 
@@ -388,11 +425,18 @@ buscador de productos del mismo cajero esperaría detrás. Por eso la acción le
 necesita (empleado, mesa, modo, sede), **la cierra** (`Session::close()`) y solo entonces llama
 afuera. No vuelve a escribir en la sesión: el resultado va a la base (§2.4).
 
+Comprobado en el código del framework: `close()` escribe la sesión y suelta el bloqueo
+(`DatabaseHandler.php:238`, `MySQLiHandler.php:28-56`), y ningún filtro posterior la reescribe. Lo
+que se intente guardar en la sesión después de cerrarla **se pierde sin avisar**, así que el testigo
+`sales_agent_token` se crea antes de cerrar. En las pruebas `close()` no hace nada
+(`Session.php:290`): que el buscador no espere detrás del agente se certifica en staging.
+
 ### 8.3 El panel
 
 Una vista parcial (`sales/agent_panel.php`) incluida desde `register.php` encima de
-`#add_item_form`, solo si el interruptor está encendido, el empleado tiene el permiso y hay claves
-configuradas. Marcado de Bootstrap 3 y clases del tema, como el resto de la pantalla. Su JavaScript
+`#add_item_form` y **fuera** del bloque `if (!$is_presale_delivery)` que lo envuelve (así puede
+mostrarse apagado durante una entrega de preventa), solo si el interruptor está encendido, el
+empleado tiene el permiso y hay claves configuradas. Marcado de Bootstrap 3 y clases del tema, como el resto de la pantalla. Su JavaScript
 va en la misma vista, igual que el de `register.php`: así no toca los bloques `inject` de gulp.
 
 En cada redibujado, el servidor le pasa a la vista el pedido `open` de la sesión, si existe: el
@@ -427,7 +471,7 @@ el `.env` sin versionar de cada servidor. **Ninguna clave en el repositorio: es 
 | `ANTHROPIC_API_KEY` | La lee el SDK. |
 | `SALES_AGENT_MODEL` | Por defecto `claude-haiku-5-5` (§5.5). |
 | `SALES_AGENT_STT_DRIVER` | El proveedor de voz a texto elegido. |
-| La clave de ese proveedor | Según el que gane la Entrega 0. |
+| La clave de ese proveedor | Según el que gane la medición previa al piloto. |
 
 Sin `ANTHROPIC_API_KEY` el agente se considera apagado en todos los negocios, diga lo que diga su
 interruptor. Sin la clave de voz, el panel funciona solo por texto y el botón del micrófono no se
@@ -442,7 +486,7 @@ al compose.
 
 ## 11. Costo y latencia: órdenes de magnitud
 
-Estimación con supuestos que la Entrega 0 debe reemplazar por mediciones: prefijo de unas 6.000 fichas (instrucciones + carta de 275 productos),
+Estimación con supuestos que la medición previa al piloto debe reemplazar por mediciones: prefijo de unas 6.000 fichas (instrucciones + carta de 275 productos),
 unas 500 fichas de salida por mensaje, 2 a 3 mensajes por pedido.
 
 Precios de lista por millón de fichas (página oficial, 2026-12-01):
@@ -471,7 +515,7 @@ primeros mensajes la encontrarán fría; hay una duración de 1 hora que cuesta 
 conviene cuando hay dos o tres pedidos por hora. Se decide con el patrón real de uso.
 
 **Latencia.** La meta es que el pedido propuesto aparezca en unos 3 segundos desde que el vendedor
-suelta el botón. Este documento no promete esa cifra: se mide en la Entrega 0, por tramo (voz a
+suelta el botón. Este documento no promete esa cifra: se mide en la medición previa al piloto, por tramo (voz a
 texto, modelo, servidor). Si no se cumple, las palancas son, en orden: esfuerzo bajo, el modelo más
 pequeño, y el modo rápido de pago. Elegir entre ellas es decisión del dueño con los números delante.
 
@@ -513,10 +557,15 @@ Textos en `es-MX` (la aplicación corre en `es-MX`; solo en `es-ES` no se ven) y
   cambiado; reenvío del formulario; pedido de otra sesión; pedido vencido; preguntas abiertas.
 - Aprobación por voz: la palabra exacta aprueba, una frase que la contiene no.
 - Puertas: interruptor apagado, sin permiso, sin clave, sin tablas → la caja se dibuja y cobra.
+- Un artículo cuyo id coincide con el código impreso de otro: entra el del id (agente y comandas).
 - Cada prueba deja `app_config` como lo encontró: la base de pruebas es compartida entre archivos.
 
+**Lo que las pruebas no pueden ver** y se certifica en staging con el navegador: el filtro CSRF (se
+quita en el entorno de pruebas, `Filters.php:166-176`), el desbloqueo de la sesión (`close()` no
+hace nada en pruebas) y la captura del micrófono.
+
 **Evaluación** (fuera de CI, cuesta dinero, se corre a pedido): un archivo de frases → operaciones
-esperadas sobre una carta fija, sembrado con las frases de la Entrega 0 y ampliado con lo que deje
+esperadas sobre una carta fija, sembrado con las frases de la medición previa al piloto y ampliado con lo que deje
 `sales_agent_messages` en el piloto. Es lo que dice si un cambio de instrucciones o de modelo mejoró
 o empeoró.
 
@@ -539,9 +588,25 @@ redactada en los errores; registro de fichas por llamada; límite por usuario.
 | Servidor MCP para las herramientas | Agrega un proceso y un protocolo para algo que es una llamada dentro de la misma petición PHP. |
 | Managed Agents | §5.5. |
 
-## 15. Lo que hay que medir o confirmar antes de construir
+## 15. Lo que hay que medir o confirmar
 
-1. **Entrega 0:** precisión por proveedor de voz con frases de Casaletto y el micrófono real;
+**Correcciones del 2026-12-02**, al contrastar el diseño con el código antes de construir:
+
+| Qué decía el diseño | Qué pasa en el código | Cómo queda |
+|---|---|---|
+| El pedido se ata al id de la sesión | El id se regenera cada 5 minutos | Testigo aleatorio en la sesión (§4) |
+| La carga pasa el id del producto | `add_item()` busca primero por código impreso | `Item::id_token()` (§7.3); corrige también comandas |
+| El envoltorio de `$.ajax` pone el CSRF | No cubre un `FormData` | El panel lo agrega en la subida de audio (§8.1) |
+| El total quizá fuera la suma de líneas | Los combos tienen precio en sus componentes | Total exacto con un `Sale_lib` en memoria (§7.3) |
+| Aprobar con Enter | El lector de códigos pulsa Enter donde esté el foco | Botón o palabra exacta (§6.3); tecla para hablar F9 (§6.1) |
+
+De la lista que sigue quedaron resueltos el 4 (sí suelta el bloqueo, §8.2), el 5 (§7.3) y el 6
+(§6.1). Del 2 se sabe que el SDK `anthropic-ai/sdk` v1.16.0 pide PHP ^8.1 y documenta la salida
+estructurada (`outputConfig: ['format' => …]`); falta medir sus dependencias: trae del orden de diez
+paquetes a un proyecto que tiene quince, y un plugin de Composer (`php-http/discovery`) que hay que
+autorizar en `allow-plugins`.
+
+1. **Medición previa al piloto (§17):** precisión por proveedor de voz con frases de Casaletto y el micrófono real;
    latencia por tramo; fichas reales de la carta; aciertos y segundos de `claude-haiku-5-5` (el
    elegido), con `claude-sonnet-5-5` como comparación por si se queda corto.
 2. **SDK de PHP:** versión mínima de PHP que exige (`composer.json` pide `^8.2`; CI corre 8.2, 8.3 y
@@ -553,13 +618,13 @@ redactada en los errores; registro de fichas por llamada; límite por usuario.
 5. **El total del punto de control.** Debe ser exactamente lo que el pedido suma a la cuenta, con
    impuestos y descuento como los calcula `Sale_lib`/`Tax_lib`. Hay que confirmar si se puede
    calcular sobre un carrito de trabajo sin tocar el de la sesión, o si en el piloto se muestra el
-   subtotal de líneas y el total real lo da la caja al cargar. Para la Entrega 3 es obligatorio.
+   subtotal de líneas y el total real lo da la caja al cargar. Para el cobro (§16) es obligatorio.
 6. **Tecla para hablar:** que no choque con los atajos de la caja (`ALT+1…`).
 7. **La carta de Casaletto:** cuántos vendibles hay hoy, cuántos con nombre casi igual o sin precio.
 8. **El modo de la caja de Casaletto:** si usan el navegador en modo quiosco, cómo queda concedido el
    permiso de micrófono.
 
-## 16. La meta: que el agente cobre (Entrega 3)
+## 16. La meta: que el agente cobre (después del piloto)
 
 No se construye en el piloto; se deja trazado para que el piloto no lo estorbe.
 
@@ -573,14 +638,18 @@ No se construye en el piloto; se deja trazado para que el piloto no lo estorbe.
 
 ## 17. Entregas y despliegue
 
-| Entrega | Contenido | Sale a |
-|---|---|---|
-| 0 | Guion de medición (fuera del producto), informe. | — |
-| 1 | Migraciones, `Sales_agent*`, panel por texto, carga a la cuenta, pruebas. | staging |
-| 2 | Captura de audio, `Speech_to_text`, aprobar por voz. | staging → **producción: empieza el piloto** |
-| 3 | Cobro (§16). | Se define con el piloto. |
+**Orden de construcción (decidido el 2026-12-02).** La prueba de voz ya no va primero ni bloquea:
+todo se construye contra versiones simuladas de los dos servicios, y las cuentas entran al final.
 
-Las entregas 1 y 2 van en ramas y entran a `develop` con CI en verde. A producción van **juntas**
+| Paso | Contenido | Necesita cuentas | Sale a |
+|---|---|---|---|
+| Cimientos | Migraciones, modelos, extracción de la función común, contratos. | No | — |
+| Texto y voz, en paralelo | `Sales_agent*`, panel, captura de audio, `Speech_to_text` simulado, aprobar por voz, carga a la cuenta, pruebas. | No | staging, en **modo simulado** (`SALES_AGENT_AI_DRIVER=fake`, solo en el `.env` de staging) |
+| Modelo real | Evaluación con Haiku 5.5 y ajuste de las instrucciones. | Anthropic | staging |
+| Voz real | Las mismas grabaciones por tres proveedores (guion suelto, fuera del producto); al producto entra **solo** el controlador del ganador. | Proveedores de voz | staging → **producción: empieza el piloto** |
+| Cobro (§16) | — | — | Se define con el piloto. |
+
+Todo va en ramas y entra a `develop` con CI en verde. A producción van **juntas**
 (D3), por `scripts/deploy.sh`, después de las 22:00, con respaldo. Después: variables en el `.env`
 del servidor, `php spark platform:support-employee`, encender el interruptor en Casaletto y dar el
 permiso a quienes vayan a probar. La vuelta atrás es imagen y respaldo juntos; apagar el interruptor
@@ -588,7 +657,7 @@ basta para dejar la caja como antes sin volver atrás.
 
 ## 18. Riesgos anotados
 
-- **Que no se entienda con el ruido del local.** Lo mide la Entrega 0 antes de construir; el texto
+- **Que no se entienda con el ruido del local.** Lo mide la prueba de voz antes del piloto; el texto
   siempre queda.
 - **Latencia.** §11.
 - **Que el vendedor apruebe sin leer.** El agente reduce tecleo, no revisión. El punto de control
