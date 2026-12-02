@@ -599,7 +599,11 @@ final class SalesAgentApplyTest extends CIUnitTestCase
      */
     private function setConfig(array $settings): void
     {
-        model(Appconfig::class)->save($settings);
+        // One key per call: Appconfig::save() writes only the first key of what it is given.
+        foreach ($settings as $key => $value) {
+            model(Appconfig::class)->save([$key => $value]);
+        }
+
         config(OSPOS::class)->update_settings();
     }
 
