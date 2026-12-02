@@ -96,6 +96,7 @@ if (($sales_agent['status'] ?? '') === 'ready') {
 
                 <div id="sales_agent_other_account" class="alert alert-warning hidden" role="alert">
                     <span class="glyphicon glyphicon-warning-sign" aria-hidden="true">&nbsp;</span><?= esc(lang('Sales_agent.panel_other_account')) ?>
+                    <span id="sales_agent_other_account_named" class="hidden"><?= esc(lang('Sales_agent.panel_other_account_name')) ?> <strong id="sales_agent_other_account_name"></strong></span>
                 </div>
 
                 <p id="sales_agent_no_lines" class="text-muted hidden"><?= esc(lang('Sales_agent.panel_no_lines')) ?></p>
@@ -489,6 +490,11 @@ if (($sales_agent['status'] ?? '') === 'ready') {
 
             $('#sales_agent_order').removeClass('hidden');
             $('#sales_agent_other_account').toggleClass('hidden', state.matches_account !== false);
+            // The account's name as the tab bar shows it (Sales_agent_orders::state()), as text: it is
+            // the business's own data, and an order ticket's name is typed by a waiter.
+            var account_name = (typeof state.dinner_table_name === 'string') ? state.dinner_table_name : '';
+            $('#sales_agent_other_account_name').text(account_name);
+            $('#sales_agent_other_account_named').toggleClass('hidden', account_name === '');
             render_lines($.isArray(state.lines) ? state.lines : []);
             render_questions($.isArray(state.questions) ? state.questions : []);
             $('#sales_agent_total').text(state.total_display || '');

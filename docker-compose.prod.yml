@@ -149,6 +149,14 @@ services:
             - PLATFORM_SMTP_USER=resend
             - PLATFORM_SMTP_PASS=${PLATFORM_SMTP_PASS:-}
             - PLATFORM_MAIL_FROM=ospos@micronuba.net
+            # Agente de ventas (docs/Tecnico/agente-de-ventas.md §10). Sin ANTHROPIC_API_KEY en el .env
+            # del servidor el agente está apagado en todos los negocios, diga lo que diga su interruptor;
+            # sin SALES_AGENT_STT_DRIVER no hay micrófono. Producción NUNCA usa los simulados (`fake`):
+            # tests/Config/SalesAgentComposeTest.php lo vigila. Las claves nunca van aquí.
+            - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+            - SALES_AGENT_MODEL=${SALES_AGENT_MODEL:-claude-haiku-5-5}
+            - SALES_AGENT_AI_DRIVER=${SALES_AGENT_AI_DRIVER:-claude}
+            - SALES_AGENT_STT_DRIVER=${SALES_AGENT_STT_DRIVER:-}
         labels:
             - "traefik.enable=true"
             # Router de siempre: SOLO la URL propia de Casaletto (legacy,

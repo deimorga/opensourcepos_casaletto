@@ -151,6 +151,19 @@ services:
             - PLATFORM_SMTP_USER=
             - PLATFORM_SMTP_PASS=
             - PLATFORM_MAIL_FROM=ospos@micronuba.net
+            # Agente de ventas (docs/Tecnico/agente-de-ventas.md §10). En staging el modelo y la voz son
+            # SIMULADOS por defecto: se prueba el panel sin cuentas ni costo. Para usar Claude de verdad,
+            # el .env de staging pone SALES_AGENT_AI_DRIVER=claude y ANTHROPIC_API_KEY (con
+            # scripts/set-env-secret.sh, y avisando a infraestructura). Las claves nunca van aquí: el
+            # repositorio es público.
+            - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+            - SALES_AGENT_MODEL=${SALES_AGENT_MODEL:-claude-haiku-5-5}
+            - SALES_AGENT_AI_DRIVER=${SALES_AGENT_AI_DRIVER:-fake}
+            - SALES_AGENT_STT_DRIVER=${SALES_AGENT_STT_DRIVER:-fake}
+            # Solo con los simulados: retardo de la respuesta (prueba de 20 s de infraestructura) y una
+            # transcripción fija (p. ej. «Aprobar», para probar la aprobación por voz).
+            - SALES_AGENT_FAKE_DELAY_MS=${SALES_AGENT_FAKE_DELAY_MS:-0}
+            - SALES_AGENT_FAKE_TRANSCRIPT=${SALES_AGENT_FAKE_TRANSCRIPT:-}
         labels:
             - "traefik.enable=true"
             # Router de siempre: SOLO la URL de staging de Casaletto
