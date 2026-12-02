@@ -169,6 +169,48 @@ class Sales_agent_order extends Model
             ->update($set);
     }
 
+    /**
+     * The name the register's tab bar shows for the account of $dinner_table_id, so a warning can say
+     * which account an order was built for. Null when the order has no account.
+     *
+     * Same precedence as register.php: the name of the order ticket that holds the table's open tab, else
+     * the table's own name, else "#id".
+     */
+    public function get_dinner_table_name(?int $dinner_table_id): ?string
+    {
+        if ($dinner_table_id === null) {
+            return null;
+        }
+
+        if ($this->db->tableExists('order_tickets')) {
+            $row = $this->db->table('order_tickets')
+                ->select('order_tickets.name')
+                ->join('sales', 'sales.sale_id = order_tickets.sale_id')
+                ->where('sales.dinner_table_id', $dinner_table_id)
+                ->where('sales.sale_status', OPENED)
+                ->orderBy('sales.sale_id', 'ASC')
+                ->limit(1)
+                ->get()
+                ->getRowArray();
+
+            if ($row !== null && trim((string) ($row['name'] ?? '')) !== '') {
+                return (string) $row['name'];
+            }
+        }
+
+        $row = $this->db->table('dinner_tables')
+            ->select('name')
+            ->where('dinner_table_id', $dinner_table_id)
+            ->get()
+            ->getRowArray();
+
+        if ($row !== null && (string) ($row['name'] ?? '') !== '') {
+            return (string) $row['name'];
+        }
+
+        return '#' . $dinner_table_id;
+    }
+
     private function decode(array $row): array
     {
         $decoded = $row['pending_questions'] === null || $row['pending_questions'] === ''

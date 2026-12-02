@@ -63,6 +63,55 @@ class Sales_agent_order_line extends Model
     }
 
     /**
+     * One line of the order, or null when it is not in that order.
+     */
+    public function get_line(int $order_id, int $line_id): ?array
+    {
+        return $this->where('sales_agent_order_id', $order_id)
+            ->where($this->primaryKey, $line_id)
+            ->first();
+    }
+
+    public function count_lines(int $order_id): int
+    {
+        return $this->db->table($this->table)
+            ->where('sales_agent_order_id', $order_id)
+            ->countAllResults();
+    }
+
+    /**
+     * What the order screen needs to know about products, deleted ones included: a line whose product
+     * was deleted after it was proposed must still be shown (and flagged), not vanish. Keyed by item_id;
+     * an id that is not a product at all is simply absent.
+     *
+     * @param list<int> $item_ids
+     *
+     * @return array<int, array{item_id: string, name: string, unit_price: string, unit_of_measure: ?string, item_type: string, deleted: string, stock_type: string, reorder_level: string}>
+     */
+    public function get_items_info(array $item_ids): array
+    {
+        $item_ids = array_values(array_unique(array_map('intval', $item_ids)));
+
+        if ($item_ids === []) {
+            return [];
+        }
+
+        $rows = $this->db->table('items')
+            ->select('item_id, name, unit_price, unit_of_measure, item_type, deleted, stock_type, reorder_level')
+            ->whereIn('item_id', $item_ids)
+            ->get()
+            ->getResultArray();
+
+        $by_id = [];
+
+        foreach ($rows as $row) {
+            $by_id[(int) $row['item_id']] = $row;
+        }
+
+        return $by_id;
+    }
+
+    /**
      * False when the line is not in that order.
      */
     public function set_quantity(int $order_id, int $line_id, string $quantity): bool
