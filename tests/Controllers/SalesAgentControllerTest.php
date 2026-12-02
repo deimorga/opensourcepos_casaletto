@@ -54,7 +54,7 @@ final class SalesAgentControllerTest extends CIUnitTestCase
 
     private const TOKEN     = 'carril-e-testigo-de-la-sesion-de-prueba';
     private const PRESALE   = 941_500;
-    private const ENV_NAMES = ['ANTHROPIC_API_KEY', 'SALES_AGENT_AI_DRIVER', 'SALES_AGENT_STT_DRIVER', 'SALES_AGENT_FAKE_TRANSCRIPT', 'SALES_AGENT_FAKE_DELAY_MS'];
+    private const ENV_NAMES = ['ANTHROPIC_API_KEY', 'SALES_AGENT_AI_DRIVER', 'SALES_AGENT_STT_DRIVER', 'SALES_AGENT_FAKE_TRANSCRIPT', 'SALES_AGENT_FAKE_DELAY_MS', 'SALES_AGENT_TENANTS', 'SALES_AGENT_MAX_DAILY'];
 
     /**
      * An Ogg page carrying an Opus header: what finfo needs to call it audio/ogg. The voice library's
@@ -129,6 +129,8 @@ final class SalesAgentControllerTest extends CIUnitTestCase
 
         // The simulated driver makes the gate's has_ai() true; the client itself is the double below.
         $this->setEnv('SALES_AGENT_AI_DRIVER', 'fake');
+        // Every business allowed by the platform, unless a test says otherwise.
+        $this->setEnv('SALES_AGENT_TENANTS', '*');
 
         $this->ai = new class () implements Ai_client_interface {
             public int $calls = 0;
@@ -245,6 +247,25 @@ final class SalesAgentControllerTest extends CIUnitTestCase
 
         $this->assertRefused($json, 'disabled', lang('Sales_agent.controller_disabled'));
         $this->assertSame(0, $this->ai->calls);
+    }
+
+    /**
+     * The model key is the platform's: a business the platform did not name is "disabled", whatever its
+     * own switch says, and nothing is spent.
+     */
+    public function testABusinessThePlatformHasNotEnabledAnswersDisabled(): void
+    {
+        foreach (['otro_negocio,tercero', '', null] as $tenants) {
+            $this->setEnv('SALES_AGENT_TENANTS', $tenants);
+
+            $this->assertRefused($this->send('message', ['text' => 'dos hamburguesas']), 'disabled', lang('Sales_agent.controller_disabled'));
+        }
+
+        $this->assertSame(0, $this->ai->calls);
+        $this->assertSame(0, $this->db->table('sales_agent_messages')->where('sales_agent_message_id >', $this->maxMessageId)->countAllResults());
+
+        $this->setEnv('SALES_AGENT_TENANTS', 'otro_negocio,' . db_connect()->getDatabase());
+        $this->assertTrue($this->send('message', ['text' => 'dos hamburguesas'])['ok'], 'Named, it works.');
     }
 
     public function testWithoutTheAgentPermissionAnswersNoPermission(): void
@@ -364,6 +385,21 @@ final class SalesAgentControllerTest extends CIUnitTestCase
     public function testTheDailyLimitStopsTheMessageBeforeTheModel(): void
     {
         $this->given(['sales_agent_daily_limit' => (string) model(Sales_agent_message::class)->count_today()]);
+
+        $json = $this->send('message', ['text' => 'dos hamburguesas']);
+
+        $this->assertRefused($json, 'limit_reached', lang('Sales_agent.controller_limit_reached'));
+        $this->assertSame(0, $this->ai->calls);
+    }
+
+    /**
+     * A business that configured a huge cap still stops at the platform's ceiling.
+     */
+    public function testThePlatformCeilingCapsTheBusinessDailyLimit(): void
+    {
+        model(Sales_agent_message::class, false)->log_message(['sales_agent_order_id' => 0, 'channel' => 'text', 'utterance' => 'uno de hoy']);
+        $this->given(['sales_agent_daily_limit' => '100000']);
+        $this->setEnv('SALES_AGENT_MAX_DAILY', (string) model(Sales_agent_message::class, false)->count_today());
 
         $json = $this->send('message', ['text' => 'dos hamburguesas']);
 

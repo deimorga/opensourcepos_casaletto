@@ -354,13 +354,14 @@ class Sales_agent extends Secure_Controller
     /**
      * The business's daily cap and the per-employee-per-minute bucket. Checked after the session is
      * closed: neither touches it.
+     *
+     * The daily cap is what the business configured, never above the platform's ceiling
+     * (SALES_AGENT_MAX_DAILY): Sales_agent_gate::daily_limit().
      */
     private function check_limits(int $employee_id): ?ResponseInterface
     {
         try {
-            $limit = (int) (config(OSPOS::class)->settings['sales_agent_daily_limit'] ?? '300');
-
-            if (model(Sales_agent_message::class)->count_today() >= $limit) {
+            if (model(Sales_agent_message::class)->count_today() >= $this->gate()->daily_limit()) {
                 return $this->fail('limit_reached');
             }
         } catch (Throwable $e) {

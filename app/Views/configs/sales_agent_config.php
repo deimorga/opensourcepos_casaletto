@@ -11,11 +11,24 @@
  * configuration screens are shared by every tenant, including one whose settings cache predates
  * 20261202020000_AddSalesAgentConfigKeys.
  *
+ * The platform decides two things a business cannot: whether this business may use the agent at all
+ * (SALES_AGENT_TENANTS; when it may not, the tab says so, like the missing key) and the ceiling on the
+ * daily cap (SALES_AGENT_MAX_DAILY; the input stops there, and a saved value above it is shown as the
+ * ceiling, which is what applies).
+ *
  * See docs/Tecnico/agente-de-ventas.md section 9.
  *
  * @var array $config
  * @var bool  $sales_agent_has_ai
+ * @var bool  $sales_agent_tenant_allowed
+ * @var int   $sales_agent_max_daily
  */
+$max_daily   = max(1, (int) ($sales_agent_max_daily ?? 300));
+$daily_limit = (string) ($config['sales_agent_daily_limit'] ?? '300');
+
+if (ctype_digit($daily_limit) && (int) $daily_limit > $max_daily) {
+    $daily_limit = (string) $max_daily;
+}
 ?>
 
 <?= form_open('config/saveSalesAgent/', ['id' => 'sales_agent_config_form', 'class' => 'form-horizontal']) ?>
@@ -26,6 +39,10 @@
 
             <?php if (! ($sales_agent_has_ai ?? false)): ?>
                 <div class="alert alert-warning" role="alert"><?= esc(lang('Config.sales_agent_no_ai')) ?></div>
+            <?php endif; ?>
+
+            <?php if (! ($sales_agent_tenant_allowed ?? false)): ?>
+                <div class="alert alert-warning" role="alert"><?= esc(lang('Config.sales_agent_not_allowed')) ?></div>
             <?php endif; ?>
 
             <div class="form-group form-group-sm">
@@ -51,12 +68,15 @@
                         'id'        => 'sales_agent_daily_limit',
                         'class'     => 'form-control input-sm',
                         'inputmode' => 'numeric',
-                        'maxlength' => 6,
-                        'value'     => (string) ($config['sales_agent_daily_limit'] ?? '300'),
+                        'maxlength' => strlen((string) $max_daily),
+                        'min'       => 1,
+                        'max'       => $max_daily,
+                        'value'     => $daily_limit,
                     ]) ?>
                 </div>
                 <div class="col-xs-6">
-                    <span class="help-block"><?= esc(lang('Config.sales_agent_daily_limit_help')) ?></span>
+                    <span class="help-block"><?= esc(lang('Config.sales_agent_daily_limit_help')) ?>
+                        <?= esc(lang('Config.sales_agent_daily_limit_ceiling', [(string) $max_daily])) ?></span>
                 </div>
             </div>
 
