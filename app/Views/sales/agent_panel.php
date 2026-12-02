@@ -141,6 +141,12 @@ if (($sales_agent['status'] ?? '') === 'ready') {
         ?>
             <?= form_open('sales/agentApply', ['id' => 'sales_agent_apply_form', 'class' => 'hidden']) ?>
                 <input type="hidden" name="order_id" id="sales_agent_apply_order_id" value="<?= esc((string) ($agent_state['order_id'] ?? '')) ?>">
+                <?php
+                // The version of the order as drawn (Sales_agent_orders::version_of()); render_state()
+                // rewrites it with every state it draws. The server loads the order only if it still
+                // holds exactly this: a slow answer that added lines after the redraw is not loaded.
+        ?>
+                <input type="hidden" name="order_version" id="sales_agent_apply_order_version" value="<?= esc((string) ($agent_state['version'] ?? '')) ?>">
                 <input type="hidden" name="approved_via" id="sales_agent_apply_via" value="button">
                 <input type="hidden" name="<?= esc(Order_ticket_request_guard::FIELD) ?>" value="<?= esc((string) ($sales_agent['apply_token'] ?? '')) ?>">
             <?= form_close() ?>
@@ -479,6 +485,8 @@ if (($sales_agent['status'] ?? '') === 'ready') {
 
         function render_state(new_state) {
             state = (new_state && typeof new_state === 'object' && new_state.status === 'open') ? new_state : null;
+            // What is approved is what was drawn last: the version travels with the approval.
+            $('#sales_agent_apply_order_version').val(state !== null && typeof state.version === 'string' ? state.version : '');
 
             if (state === null) {
                 $('#sales_agent_order').addClass('hidden');
@@ -581,6 +589,7 @@ if (($sales_agent['status'] ?? '') === 'ready') {
             }
 
             $('#sales_agent_apply_order_id').val(state.order_id);
+            $('#sales_agent_apply_order_version').val(typeof state.version === 'string' ? state.version : '');
             $('#sales_agent_apply_via').val(via);
             // Everything stays off until the register comes back: a second click would only find the
             // token already claimed.

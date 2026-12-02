@@ -1850,9 +1850,13 @@ class Sale_lib
      * @param string $stock_warning
      * @param string $quantity_multiplier Scales component quantities; accumulates across nesting levels.
      * @param array $ancestor_kit_ids item_kit_ids already being expanded in this call chain, to guard against circular kit references.
+     * @param bool $include_deleted Also add a component that has been deleted. The cashier's postAdd() keeps the default (false):
+     *                              there a failed component leaves the kit's own line in the cart, charged. Register_line_adder
+     *                              passes true, because it reverts the whole kit when any line fails, and a kit that can be sold
+     *                              must be charged even if one of its ingredients was deleted.
      * @return bool
      */
-    public function add_item_kit(string $external_item_kit_id, int $item_location, float $discount, string $discount_type, bool $kit_price_option, bool $kit_print_option, ?string &$stock_warning, string $quantity_multiplier = '1', array $ancestor_kit_ids = []): bool
+    public function add_item_kit(string $external_item_kit_id, int $item_location, float $discount, string $discount_type, bool $kit_price_option, bool $kit_print_option, ?string &$stock_warning, string $quantity_multiplier = '1', array $ancestor_kit_ids = [], bool $include_deleted = false): bool
     {
         // KIT #
         $pieces = explode(' ', $external_item_kit_id);
@@ -1874,7 +1878,7 @@ class Sale_lib
                 $nested_item_kit_id = $this->item_kit->get_item_kit_id_for_item_id((int) $item_kit_item['item_id']);
 
                 if ($nested_item_kit_id !== null) {
-                    $result &= $this->add_item_kit((string) $nested_item_kit_id, $item_location, $discount, $discount_type, $kit_price_option, $kit_print_option, $stock_warning, $component_quantity, $ancestor_kit_ids);
+                    $result &= $this->add_item_kit((string) $nested_item_kit_id, $item_location, $discount, $discount_type, $kit_price_option, $kit_print_option, $stock_warning, $component_quantity, $ancestor_kit_ids, $include_deleted);
 
                     continue;
                 }
@@ -1885,7 +1889,7 @@ class Sale_lib
             // other product into every sale of the kit. add_item() rewrites the token into the id it
             // resolved (or NEW_ENTRY), which is what out_of_stock() is then asked about.
             $component_id = Item::id_token($item_kit_item['item_id']);
-            $result &= $this->add_item($component_id, $item_location, $component_quantity, $discount, $discount_type, PRICE_MODE_KIT, $kit_price_option, $kit_print_option);
+            $result &= $this->add_item($component_id, $item_location, $component_quantity, $discount, $discount_type, PRICE_MODE_KIT, $kit_price_option, $kit_print_option, null, null, null, null, $include_deleted);
 
             if ($stock_warning == null) {
                 $stock_warning = $this->out_of_stock((int) $component_id, $item_location);

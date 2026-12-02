@@ -2739,6 +2739,9 @@ class Sales extends Secure_Controller
             'dinner_table_id'    => $dinner_table,
             'mode'               => $this->sale_lib->get_mode(),
             'session_token_hash' => $session_token_hash,
+            // The version of the order the panel showed (Sales_agent_orders::version_of()): apply()
+            // loads it only if, once claimed, it still holds exactly that. Missing means `changed`.
+            'order_version'      => substr((string) $this->request->getPost('order_version'), 0, 64),
         ];
 
         $before = $this->sale_lib->get_cart();
@@ -2821,6 +2824,11 @@ class Sales extends Secure_Controller
      * The cart that held the orders under SESSION_APPLIED_KEY has a sale now (it was completed, or
      * carried to a real table): each order gets that sale_id and the key is emptied. Never throws:
      * completing a sale cannot depend on it.
+     *
+     * AUDIT CAVEAT (known, left as is): the link says "this order was loaded into the cart that became
+     * this sale", not "this sale contains the order's lines". The cashier may have removed or changed
+     * those lines before completing, and the order is linked all the same. Whoever audits agent sales
+     * must compare the order's lines with sales_items, not trust the link alone.
      */
     private function _link_applied_agent_orders(int $sale_id): void
     {

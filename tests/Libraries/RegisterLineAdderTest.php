@@ -320,16 +320,15 @@ final class RegisterLineAdderTest extends CIUnitTestCase
     // ---------------------------------------------------------------------------------------------
 
     /**
-     * A kit whose second ingredient can no longer be sold fails halfway: its representative item
-     * and its first ingredient went in. All of it comes back out, and what the cart already had
-     * stays exactly as it was.
+     * A kit that fails halfway -- it contains itself after its first ingredient, which no till can
+     * expand -- has its representative item and its first ingredient in the cart by then. All of it
+     * comes back out, and what the cart already had stays exactly as it was.
      */
     public function testAKitThatFailsHalfwayLeavesTheCartAsItWas(): void
     {
         $already = $this->makeItem('ya en la cuenta', '10.00');
         $first   = $this->makeItem('primero', '10.00');
-        $deleted = $this->makeItem('borrado', '10.00', null, ITEM, HAS_STOCK, 1);
-        $kitItem = $this->makeKit('combo roto', '30.00', [[$first, '1'], [$deleted, '1']]);
+        $kitItem = $this->makeBrokenKit('combo roto', [$first, '1']);
 
         $this->assertTrue($this->adder->add($this->saleLib, $already, '2', self::LOCATION));
         $before = $this->saleLib->get_cart();
@@ -337,6 +336,70 @@ final class RegisterLineAdderTest extends CIUnitTestCase
         $this->assertFalse($this->adder->add($this->saleLib, $kitItem, '2', self::LOCATION));
 
         $this->assertSame($before, $this->saleLib->get_cart());
+    }
+
+    /**
+     * THE REGRESSION THIS PINS: a recipe with a deleted ingredient (Casaletto has them, "Pavo
+     * navideño") went in at the till -- postAdd() keeps the kit's line -- but the all-or-nothing
+     * reverted it, and the dish was never charged. The components go in deleted or not, whatever
+     * the caller's include_deleted, so the kit is charged whole.
+     */
+    public function testAKitWithADeletedIngredientGoesInWhole(): void
+    {
+        $bread   = $this->makeItem('pan', '10.00');
+        $deleted = $this->makeItem('ingrediente borrado', '4.00', null, ITEM, HAS_STOCK, 1);
+        $kitItem = $this->makeKit('receta', '30.00', [[$bread, '1'], [$deleted, '2']]);
+
+        foreach ([false, true] as $includeDeleted) {
+            $this->saleLib->empty_cart();
+
+            $this->assertTrue($this->adder->add($this->saleLib, $kitItem, '1', self::LOCATION, ['include_deleted' => $includeDeleted]));
+
+            $lines = $this->linesByItem();
+            $this->assertSame([$kitItem, $bread, $deleted], array_keys($lines), 'The kit, then both ingredients.');
+            $this->assertSame('30.00', (string) $lines[$kitItem]['price'], 'The dish is charged.');
+            $this->assertQuantity('2', $lines[$deleted]);
+        }
+    }
+
+    /**
+     * The cashier's own path is unchanged: add_item_kit() without the switch does not add a deleted
+     * ingredient and answers false, and postAdd() keeps the kit's line as it always did.
+     */
+    public function testTheTillsKitExpansionStillLeavesADeletedIngredientOut(): void
+    {
+        $bread   = $this->makeItem('pan', '10.00');
+        $deleted = $this->makeItem('ingrediente borrado', '4.00', null, ITEM, HAS_STOCK, 1);
+        $kitItem = $this->makeKit('receta', '30.00', [[$bread, '1'], [$deleted, '1']]);
+        $kitId   = (int) $this->db->table('item_kits')->where('item_id', $kitItem)->get()->getRow()->item_kit_id;
+        $warning = null;
+
+        $this->assertFalse($this->saleLib->add_item_kit((string) $kitId, self::LOCATION, 0.0, (string) PERCENT, false, false, $warning));
+        $this->assertSame([$bread], array_keys($this->linesByItem()));
+    }
+
+    /**
+     * The same recipe through order tickets: the dish arrives, kit and ingredients, and is charged.
+     */
+    public function testAnOrderTicketDishWithADeletedIngredientIsCharged(): void
+    {
+        $bread   = $this->makeItem('pan', '10.00');
+        $deleted = $this->makeItem('ingrediente borrado', '4.00', null, ITEM, HAS_STOCK, 1);
+        $kitItem = $this->makeKit('pavo', '30.00', [[$bread, '1'], [$deleted, '1']]);
+
+        $ticket          = model(Order_ticket::class, false)->create_ticket(self::PREFIX . 'mesa', self::LOCATION, 1);
+        $this->tickets[] = $ticket;
+        $ticketLine      = model(Order_ticket_line::class, false)->add_line($ticket, $kitItem, self::PREFIX . 'pavo', '2', '30.00', '', 1);
+
+        $pulled = (new Order_ticket_register())->add_unbilled_to_cart($this->saleLib, $ticket, self::LOCATION);
+
+        $this->assertSame(['added' => [$ticketLine], 'skipped' => 0], $pulled);
+
+        $lines = $this->linesByItem();
+        $this->assertSame([$kitItem, $bread, $deleted], array_keys($lines));
+        $this->assertSame('30.00', (string) $lines[$kitItem]['price']);
+        $this->assertQuantity('2', $lines[$kitItem]);
+        $this->assertQuantity('2', $lines[$deleted]);
     }
 
     /**
@@ -349,9 +412,9 @@ final class RegisterLineAdderTest extends CIUnitTestCase
         $kitItem = $this->makeKit('combo', '30.00', [[$bread, '1']]);
 
         $throwing = new class () extends Sale_lib {
-            public function add_item_kit(string $external_item_kit_id, int $item_location, float $discount, string $discount_type, bool $kit_price_option, bool $kit_print_option, ?string &$stock_warning, string $quantity_multiplier = '1', array $ancestor_kit_ids = []): bool
+            public function add_item_kit(string $external_item_kit_id, int $item_location, float $discount, string $discount_type, bool $kit_price_option, bool $kit_print_option, ?string &$stock_warning, string $quantity_multiplier = '1', array $ancestor_kit_ids = [], bool $include_deleted = false): bool
             {
-                parent::add_item_kit($external_item_kit_id, $item_location, $discount, $discount_type, $kit_price_option, $kit_print_option, $stock_warning, $quantity_multiplier, $ancestor_kit_ids);
+                parent::add_item_kit($external_item_kit_id, $item_location, $discount, $discount_type, $kit_price_option, $kit_print_option, $stock_warning, $quantity_multiplier, $ancestor_kit_ids, $include_deleted);
 
                 throw new RuntimeException('falla a mitad del combo');
             }
@@ -369,9 +432,7 @@ final class RegisterLineAdderTest extends CIUnitTestCase
     public function testAnOrderTicketDishThatIsABrokenKitLeavesNothingBehind(): void
     {
         $first   = $this->makeItem('primero', '10.00');
-        $gone    = $this->makeItem('ingrediente perdido', '10.00');
-        $kitItem = $this->makeKit('combo roto', '30.00', [[$first, '1'], [$gone, '1']]);
-        $this->db->table('items')->where('item_id', $gone)->update(['deleted' => 1]);
+        $kitItem = $this->makeBrokenKit('combo roto', [$first, '1']);
 
         $ticket          = model(Order_ticket::class, false)->create_ticket(self::PREFIX . 'mesa', self::LOCATION, 1);
         $this->tickets[] = $ticket;
@@ -522,6 +583,26 @@ final class RegisterLineAdderTest extends CIUnitTestCase
                 'kit_sequence' => $sequence++,
             ]);
         }
+
+        return $kitItem;
+    }
+
+    /**
+     * A kit no till can expand: its first ingredient, then the kit itself, a cycle add_item_kit()
+     * refuses. With deleted ingredients added, this is how a kit still fails halfway.
+     *
+     * @param array{0: int, 1: string} $first [item_id, quantity]
+     */
+    private function makeBrokenKit(string $name, array $first): int
+    {
+        $kitItem = $this->makeKit($name, '30.00', [$first]);
+
+        $this->db->table('item_kit_items')->insert([
+            'item_kit_id'  => $this->kits[array_key_last($this->kits)],
+            'item_id'      => $kitItem,
+            'quantity'     => '1',
+            'kit_sequence' => 2,
+        ]);
 
         return $kitItem;
     }
