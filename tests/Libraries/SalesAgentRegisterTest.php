@@ -1,0 +1,533 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Libraries;
+
+use App\Libraries\Register_line_adder;
+use App\Libraries\Sale_lib;
+use App\Libraries\Sales_agent_register;
+use App\Models\Sales_agent_order;
+use App\Models\Sales_agent_order_line;
+use CodeIgniter\Session\Handlers\ArrayHandler;
+use CodeIgniter\Test\CIUnitTestCase;
+use CodeIgniter\Test\DatabaseTestTrait;
+use CodeIgniter\Test\Mock\MockSession;
+use Config\OSPOS;
+use Config\Services;
+
+/**
+ * The approved order into the account, whole or not at all (App\Libraries\Sales_agent_register).
+ *
+ * Every error code of apply() is produced here, each one with the cart proved untouched; then what
+ * a successful load puts in the cart (a kit with its ingredients, the effective discount, the stock
+ * warnings), and what mark_applied() and link_sale() write.
+ *
+ * SHARED DATABASE: own items, kits and orders -- the orders told apart by their session token hash --
+ * removed in tearDown. Never a truncate; app_config is never written.
+ *
+ * @internal
+ */
+final class SalesAgentRegisterTest extends CIUnitTestCase
+{
+    use DatabaseTestTrait;
+
+    private const LOCATION   = 1;    // The 'stock' location seeded by initial_schema.sql
+    private const PREFIX     = 'SAR-TEST ';
+    private const HASH       = 'd0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0';
+    private const OTHER_HASH = 'e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1';
+
+    protected $migrate     = true;
+    protected $migrateOnce = true;
+    protected $refresh     = false;
+    protected $namespace   = 'App';
+    private Sale_lib $saleLib;
+    private Sales_agent_register $register;
+    private int $ambientScale;
+
+    /**
+     * @var list<int>
+     */
+    private array $items = [];
+
+    /**
+     * @var list<int>
+     */
+    private array $kits = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        db_connect()->resetDataCache();
+
+        config(OSPOS::class)->settings['multi_pack_enabled'] = '0';
+
+        $sessionConfig = config('Session');
+        $session       = new MockSession(new ArrayHandler($sessionConfig, '0.0.0.0'), $sessionConfig);
+        $session->setLogger(service('logger'));
+        $session->start();
+        Services::injectMock('session', $session);
+
+        $this->ambientScale = bcscale();
+        bcscale(4);
+
+        $this->items = [];
+        $this->kits  = [];
+        $this->deleteOrders();
+
+        $this->saleLib  = new Sale_lib();
+        $this->register = new Sales_agent_register();
+    }
+
+    protected function tearDown(): void
+    {
+        bcscale($this->ambientScale);
+
+        $this->deleteOrders();
+
+        if ($this->kits !== []) {
+            $this->db->table('item_kit_items')->whereIn('item_kit_id', $this->kits)->delete();
+            $this->db->table('item_kits')->whereIn('item_kit_id', $this->kits)->delete();
+        }
+
+        if ($this->items !== []) {
+            $this->db->table('item_quantities')->whereIn('item_id', $this->items)->delete();
+            $this->db->table('items')->whereIn('item_id', $this->items)->delete();
+        }
+
+        parent::tearDown();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Every refusal, before the cart is touched
+    // ---------------------------------------------------------------------------------------------
+
+    public function testAnOrderThatDoesNotExistIsNotFound(): void
+    {
+        $cart = $this->seedCart();
+
+        $result = $this->register->apply($this->saleLib, 999999999, $this->context());
+
+        $this->assertRefused('not_found', $result, $cart);
+        $this->assertNull($result['order']);
+    }
+
+    /**
+     * Another session's order is answered exactly like a missing one, and is left alone.
+     */
+    public function testAnotherSessionsOrderIsNotFound(): void
+    {
+        $item  = $this->makeItem('ajeno', '10.00');
+        $order = $this->makeOrder([[$item, '1', '10.00']], null, self::OTHER_HASH);
+        $cart  = $this->seedCart();
+
+        $result = $this->register->apply($this->saleLib, $order, $this->context());
+
+        $this->assertRefused('not_found', $result, $cart);
+        $this->assertNull($result['order']);
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order));
+    }
+
+    public function testAnOrderAlreadyAppliedOrCancelledIsNotOpen(): void
+    {
+        $item = $this->makeItem('cerrado', '10.00');
+        $cart = $this->seedCart();
+
+        foreach ([Sales_agent_order::STATUS_APPLIED, Sales_agent_order::STATUS_CANCELLED, Sales_agent_order::STATUS_FAILED] as $status) {
+            $order = $this->makeOrder([[$item, '1', '10.00']]);
+            model(Sales_agent_order::class, false)->set_status($order, $status);
+
+            $this->assertRefused('not_open', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        }
+    }
+
+    /**
+     * Left untouched longer than EXPIRY_MINUTES: expired, and marked so on the way in -- the same
+     * rule as Sales_agent_order::get_open().
+     */
+    public function testAnOrderLeftTooLongIsExpiredAndMarkedSo(): void
+    {
+        $item  = $this->makeItem('viejo', '10.00');
+        $order = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->db->table('sales_agent_orders')->where('sales_agent_order_id', $order)
+            ->update(['updated_at' => date('Y-m-d H:i:s', time() - (Sales_agent_order::EXPIRY_MINUTES + 1) * 60)]);
+        $cart = $this->seedCart();
+
+        $this->assertRefused('expired', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        $this->assertSame(Sales_agent_order::STATUS_EXPIRED, $this->orderStatus($order));
+
+        $this->assertRefused('expired', $this->register->apply($this->saleLib, $order, $this->context()), $cart, 'Already marked: still expired.');
+    }
+
+    /**
+     * A choice or a weight still to answer stops the load; a "not found" notice does not.
+     */
+    public function testOpenChoiceOrWeightQuestionsStopTheLoadButNotFoundDoesNot(): void
+    {
+        $item = $this->makeItem('con pregunta', '10.00');
+        $cart = $this->seedCart();
+
+        foreach (['choice', 'weight'] as $kind) {
+            $order = $this->makeOrder([[$item, '1', '10.00']]);
+            model(Sales_agent_order::class, false)->save_questions($order, [['question_id' => 1, 'kind' => $kind, 'heard' => 'algo']], 2);
+
+            $this->assertRefused('pending_questions', $this->register->apply($this->saleLib, $order, $this->context()), $cart, $kind);
+        }
+
+        $order = $this->makeOrder([[$item, '1', '10.00']]);
+        model(Sales_agent_order::class, false)->save_questions($order, [['question_id' => 1, 'kind' => 'not_found', 'heard' => 'pizza']], 2);
+
+        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok']);
+    }
+
+    public function testAnOrderWithoutLinesIsEmpty(): void
+    {
+        $order = $this->makeOrder([]);
+        $cart  = $this->seedCart();
+
+        $this->assertRefused('empty', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+    }
+
+    public function testOnlyPlainSaleModeLoadsAnOrder(): void
+    {
+        $item = $this->makeItem('modo', '10.00');
+        $cart = $this->seedCart();
+
+        foreach (['return', 'sale_quote', 'sale_invoice', 'sale_work_order'] as $mode) {
+            $order = $this->makeOrder([[$item, '1', '10.00']]);
+
+            $this->assertRefused('wrong_mode', $this->register->apply($this->saleLib, $order, $this->context(['mode' => $mode])), $cart, $mode);
+        }
+    }
+
+    /**
+     * The order was taken for one account and the register shows another: not loaded, in either
+     * direction.
+     */
+    public function testAnOrderForAnotherAccountIsNotLoaded(): void
+    {
+        $item = $this->makeItem('cuenta', '10.00');
+        $cart = $this->seedCart();
+
+        $forTable = $this->makeOrder([[$item, '1', '10.00']], 7);
+        $this->assertRefused('wrong_account', $this->register->apply($this->saleLib, $forTable, $this->context(['dinner_table_id' => 8])), $cart);
+        $this->assertRefused('wrong_account', $this->register->apply($this->saleLib, $forTable, $this->context(['dinner_table_id' => null])), $cart);
+
+        $forNone = $this->makeOrder([[$item, '1', '10.00']], null);
+        $this->assertRefused('wrong_account', $this->register->apply($this->saleLib, $forNone, $this->context(['dinner_table_id' => 7])), $cart);
+
+        $this->assertTrue($this->register->apply($this->saleLib, $forTable, $this->context(['dinner_table_id' => 7]))['ok'], 'The same account loads.');
+    }
+
+    /**
+     * The catalogue price moved since the seller saw it: not loaded, and the line now carries the
+     * new price, so the panel shows it and the next approval is of what the till will charge.
+     */
+    public function testAChangedPriceIsNotLoadedAndTheLineShowsTheNewOne(): void
+    {
+        $item  = $this->makeItem('subió', '12.50');
+        $same  = $this->makeItem('igual', '10.00');
+        $order = $this->makeOrder([[$item, '1', '10.00'], [$same, '1', '10.00']]);
+        $cart  = $this->seedCart();
+
+        $result = $this->register->apply($this->saleLib, $order, $this->context());
+
+        $this->assertRefused('price_changed', $result, $cart);
+
+        $shown = array_column(model(Sales_agent_order_line::class, false)->get_lines($order), 'unit_price_shown', 'item_id');
+        $this->assertSame(0, bccomp((string) $shown[$item], '12.50', 2), 'The changed line shows the new price.');
+        $this->assertSame(0, bccomp((string) $shown[$same], '10.00', 2));
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order));
+
+        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok'], 'Approved again at the new price, it loads.');
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // All or nothing
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * A product deleted after it was proposed: the first line went in, the second cannot. The cart
+     * is exactly as it was, and the order is still open.
+     */
+    public function testALineThatCannotGoInLeavesTheCartAsItWas(): void
+    {
+        $first   = $this->makeItem('primero', '10.00');
+        $deleted = $this->makeItem('borrado después', '10.00');
+        $order   = $this->makeOrder([[$first, '1', '10.00'], [$deleted, '1', '10.00']]);
+        $this->db->table('items')->where('item_id', $deleted)->update(['deleted' => 1]);
+        $cart = $this->seedCart();
+
+        $this->assertRefused('add_failed', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order));
+    }
+
+    public function testAQuantityThatIsNotAPositiveNumberIsNotLoaded(): void
+    {
+        $item  = $this->makeItem('cero', '10.00');
+        $other = $this->makeItem('otro', '10.00');
+        $order = $this->makeOrder([[$other, '1', '10.00'], [$item, '0', '10.00']]);
+        $cart  = $this->seedCart();
+
+        $this->assertRefused('add_failed', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // What goes in
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Two kits: the kit twice, each ingredient times two, after what the account already had.
+     */
+    public function testTwoKitsGoInWithTheirIngredientsTimesTwo(): void
+    {
+        $bread   = $this->makeItem('pan', '10.00');
+        $cheese  = $this->makeItem('queso', '10.00');
+        $kitItem = $this->makeKit('combo', '30.00', [[$bread, '1'], [$cheese, '2']]);
+        $order   = $this->makeOrder([[$kitItem, '2', '30.00']]);
+        $this->seedCart();
+
+        $result = $this->register->apply($this->saleLib, $order, $this->context());
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame('', $result['error']);
+        $this->assertSame($order, (int) $result['order']['sales_agent_order_id']);
+
+        $quantities = $this->quantities();
+        $this->assertSame(0, bccomp($quantities[$kitItem], '2', 3));
+        $this->assertSame(0, bccomp($quantities[$bread], '2', 3));
+        $this->assertSame(0, bccomp($quantities[$cheese], '4', 3));
+        $this->assertCount(4, $this->saleLib->get_cart(), 'The seeded line, the kit and its two ingredients.');
+    }
+
+    /**
+     * The discount handed over -- the one Sales::_effective_discount() answers -- is the one each
+     * line gets, as when the cashier types the product.
+     */
+    public function testTheEffectiveDiscountIsApplied(): void
+    {
+        $item  = $this->makeItem('rebajado', '10.00');
+        $order = $this->makeOrder([[$item, '3', '10.00']]);
+
+        $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context(['discount' => '15', 'discount_type' => PERCENT]))['ok']);
+
+        $line = array_values($this->saleLib->get_cart())[0];
+        $this->assertSame(0, bccomp((string) $line['discount'], '15', 2));
+        $this->assertSame(PERCENT, (int) $line['discount_type']);
+        $this->assertSame(0, bccomp((string) $line['quantity'], '3', 3));
+    }
+
+    /**
+     * The register's own stock warning, said about the product it concerns.
+     */
+    public function testStockWarningsNameTheProduct(): void
+    {
+        $empty = $this->makeItem('sin existencias', '10.00', '0');
+        $full  = $this->makeItem('con existencias', '10.00');
+        $order = $this->makeOrder([[$empty, '1', '10.00'], [$full, '1', '10.00']]);
+
+        $result = $this->register->apply($this->saleLib, $order, $this->context());
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame([self::PREFIX . 'sin existencias: ' . lang('Sales.quantity_less_than_zero')], $result['warnings']);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Afterwards
+    // ---------------------------------------------------------------------------------------------
+
+    public function testMarkAppliedRecordsHowAndWhen(): void
+    {
+        $item   = $this->makeItem('aprobado', '10.00');
+        $orders = model(Sales_agent_order::class, false);
+
+        $byVoice = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->register->mark_applied($byVoice, 'voice', 321);
+        $row = $orders->get_order($byVoice);
+        $this->assertSame(Sales_agent_order::STATUS_APPLIED, $row['status']);
+        $this->assertSame('voice', $row['approved_via']);
+        $this->assertNotNull($row['applied_at']);
+        $this->assertSame(321, (int) $row['sale_id']);
+
+        $unknown = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->register->mark_applied($unknown, 'telepathy', null);
+        $row = $orders->get_order($unknown);
+        $this->assertSame('button', $row['approved_via']);
+        $this->assertNull($row['sale_id']);
+    }
+
+    /**
+     * Only an applied order without a sale gets one; nothing else is rewritten.
+     */
+    public function testLinkSaleOnlyLinksAnAppliedOrderWithoutASale(): void
+    {
+        $item   = $this->makeItem('enlazado', '10.00');
+        $orders = model(Sales_agent_order::class, false);
+
+        $waiting = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->register->mark_applied($waiting, 'button', null);
+        $this->register->link_sale($waiting, 555);
+        $this->assertSame(555, (int) $orders->get_order($waiting)['sale_id']);
+
+        $this->register->link_sale($waiting, 556);
+        $this->assertSame(555, (int) $orders->get_order($waiting)['sale_id'], 'Already linked: kept.');
+
+        $open = $this->makeOrder([[$item, '1', '10.00']]);
+        $this->register->link_sale($open, 557);
+        $row = $orders->get_order($open);
+        $this->assertNull($row['sale_id']);
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $row['status']);
+
+        $this->register->link_sale(999999999, 558);
+    }
+
+    /**
+     * @param array<string, mixed> $overrides
+     *
+     * @return array{item_location: int, customer_id: int, discount: string, discount_type: int, dinner_table_id: ?int, mode: string, session_token_hash: string}
+     */
+    private function context(array $overrides = []): array
+    {
+        return array_merge([
+            'item_location'      => self::LOCATION,
+            'customer_id'        => NEW_ENTRY,
+            'discount'           => '0',
+            'discount_type'      => PERCENT,
+            'dinner_table_id'    => null,
+            'mode'               => 'sale',
+            'session_token_hash' => self::HASH,
+        ], $overrides);
+    }
+
+    /**
+     * Something already in the account, so "untouched" means more than "empty". Returns the cart.
+     */
+    private function seedCart(): array
+    {
+        $item = $this->makeItem('ya en la cuenta', '5.00');
+        $this->assertTrue((new Register_line_adder())->add($this->saleLib, $item, '2', self::LOCATION));
+
+        return $this->saleLib->get_cart();
+    }
+
+    /**
+     * @param array{ok: bool, error: string, warnings: list<string>, order: ?array} $result
+     */
+    private function assertRefused(string $error, array $result, array $cart, string $message = ''): void
+    {
+        $this->assertFalse($result['ok'], $message);
+        $this->assertSame($error, $result['error'], $message);
+        $this->assertSame([], $result['warnings'], $message);
+        $this->assertSame($cart, $this->saleLib->get_cart(), trim($message . ' The cart is untouched.'));
+    }
+
+    /**
+     * @return array<int, string> item_id => total quantity in the cart
+     */
+    private function quantities(): array
+    {
+        $quantities = [];
+
+        foreach ($this->saleLib->get_cart() as $line) {
+            $quantities[(int) $line['item_id']] = bcadd($quantities[(int) $line['item_id']] ?? '0', (string) $line['quantity'], 3);
+        }
+
+        return $quantities;
+    }
+
+    private function orderStatus(int $order): string
+    {
+        return (string) model(Sales_agent_order::class, false)->get_order($order)['status'];
+    }
+
+    /**
+     * @param list<array{0: int, 1: string, 2: string}> $lines [item_id, quantity, unit_price_shown]
+     */
+    private function makeOrder(array $lines, ?int $table = null, string $hash = self::HASH): int
+    {
+        $order = model(Sales_agent_order::class, false)->create_open(1, $hash, $table);
+
+        foreach ($lines as [$item, $quantity, $price]) {
+            model(Sales_agent_order_line::class, false)->add_line($order, $item, $quantity, $price, 'dicho');
+        }
+
+        return $order;
+    }
+
+    private function deleteOrders(): void
+    {
+        $ids = array_column(
+            $this->db->table('sales_agent_orders')->select('sales_agent_order_id')->whereIn('session_token_hash', [self::HASH, self::OTHER_HASH])->get()->getResultArray(),
+            'sales_agent_order_id',
+        );
+
+        if ($ids !== []) {
+            $this->db->table('sales_agent_order_lines')->whereIn('sales_agent_order_id', $ids)->delete();
+            $this->db->table('sales_agent_orders')->whereIn('sales_agent_order_id', $ids)->delete();
+        }
+    }
+
+    private function makeItem(string $name, string $price, string $quantity = '1000', int $type = ITEM, int $stock = HAS_STOCK): int
+    {
+        $this->db->table('items')->insert([
+            'name'                  => self::PREFIX . $name,
+            'category'              => 'Test',
+            'item_number'           => null,
+            'description'           => '',
+            'cost_price'            => '1.00',
+            'unit_price'            => $price,
+            'reorder_level'         => '0',
+            'receiving_quantity'    => '1',
+            'allow_alt_description' => 0,
+            'is_serialized'         => 0,
+            'item_type'             => $type,
+            'stock_type'            => $stock,
+            'deleted'               => 0,
+        ]);
+        $id            = (int) $this->db->insertID();
+        $this->items[] = $id;
+
+        if ($stock === HAS_STOCK) {
+            $this->db->table('item_quantities')->insert(['item_id' => $id, 'location_id' => self::LOCATION, 'quantity' => $quantity]);
+        }
+
+        return $id;
+    }
+
+    /**
+     * A kit priced by all its parts. Returns the representative item's id -- what an order holds.
+     *
+     * @param list<array{0: int, 1: string}> $components [item_id, quantity]
+     */
+    private function makeKit(string $name, string $price, array $components): int
+    {
+        $kitItem = $this->makeItem($name, $price, '0', ITEM_KIT, HAS_NO_STOCK);
+
+        $this->db->table('item_kits')->insert([
+            'item_kit_number'   => null,
+            'name'              => self::PREFIX . $name,
+            'description'       => '',
+            'item_id'           => $kitItem,
+            'kit_discount'      => '0.00',
+            'kit_discount_type' => PERCENT,
+            'price_option'      => PRICE_OPTION_ALL,
+            'print_option'      => PRINT_ALL,
+        ]);
+        $kit          = (int) $this->db->insertID();
+        $this->kits[] = $kit;
+
+        $sequence = 1;
+
+        foreach ($components as [$item, $quantity]) {
+            $this->db->table('item_kit_items')->insert([
+                'item_kit_id'  => $kit,
+                'item_id'      => $item,
+                'quantity'     => $quantity,
+                'kit_sequence' => $sequence++,
+            ]);
+        }
+
+        return $kitItem;
+    }
+}

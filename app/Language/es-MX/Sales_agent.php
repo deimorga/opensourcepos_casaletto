@@ -15,8 +15,33 @@ return [
     'gate_no_tables'     => 'El agente de ventas todavía no está listo: el sistema se está actualizando.',
 
     // --- orders ---
+    // Lo que ve el vendedor de cada operación descartada. {0} es lo que se escuchó; {1}, el tope de líneas.
+    'orders_unnamed'                 => 'ese producto',
+    'orders_rejected_unknown_item'   => 'No encontré «{0}» en la carta.',
+    'orders_rejected_not_orderable'  => '«{0}» no se puede vender ahora.',
+    'orders_rejected_bad_line'       => 'No encontré esa línea en el pedido: revise «{0}».',
+    'orders_rejected_bad_question'   => 'Esa pregunta ya no está en el pedido: revise «{0}».',
+    'orders_rejected_bad_quantity'   => 'No entendí la cantidad de «{0}».',
+    'orders_rejected_too_many_lines' => 'El pedido ya tiene el máximo ({1}) y no cabe «{0}».',
+    'orders_rejected_malformed'      => 'No pude interpretar «{0}».',
+    'orders_rejected_not_open'       => 'Ese pedido ya no está abierto.',
+    'orders_total_unavailable'       => 'No se pudo calcular el total: revise el pedido.',
+    'orders_unusual_quantity'        => 'Cantidad poco común: revísela.',
 
     // --- apply ---
+    'apply_done'              => 'Pedido cargado a la cuenta.',
+    'apply_not_found'         => 'Ese pedido ya no existe. Dícteselo de nuevo al agente.',
+    'apply_not_open'          => 'Ese pedido ya se había cargado o se canceló.',
+    'apply_expired'           => 'El pedido venció porque pasó mucho tiempo sin usarlo. Dícteselo de nuevo al agente.',
+    'apply_pending_questions' => 'Responda las preguntas del pedido antes de cargarlo.',
+    'apply_empty'             => 'El pedido no tiene productos.',
+    'apply_wrong_mode'        => 'El agente solo carga pedidos en modo venta.',
+    'apply_wrong_account'     => 'Ese pedido se armó para otra cuenta. Vuelva a esa cuenta para cargarlo, o cancélelo.',
+    'apply_price_changed'     => 'Cambió el precio de algún producto. Revise el pedido con los precios nuevos y apruébelo otra vez.',
+    'apply_add_failed'        => 'No se pudo cargar el pedido: algún producto ya no se puede vender. La cuenta quedó como estaba.',
+    'apply_save_failed'       => 'No se pudo guardar la cuenta, así que el pedido no se cargó. Vuelva a intentarlo.',
+    'apply_already_applied'   => 'Ese pedido ya se había cargado a la cuenta.',
+    'apply_stale_form'        => 'La pantalla estaba desactualizada y el pedido no se cargó. Apruébelo otra vez.',
 
     // --- controller ---
     'controller_disabled'            => 'El agente de ventas está apagado para este negocio.',

@@ -4,6 +4,7 @@ namespace App\Libraries;
 
 use App\Models\Item;
 use App\Models\Item_kit;
+use Throwable;
 
 /**
  * One product into a register cart, exactly as the till adds it when the cashier picks it.
@@ -23,17 +24,15 @@ use App\Models\Item_kit;
  * which the resolver reads as an id and nothing else, deleted items included when asked.
  *
  * That covers the product asked for and a kit's representative item. A kit's COMPONENTS are added by
- * Sale_lib::add_item_kit(), which still hands add_item() their bare ids: the same collision, for
- * every kit the till sells, and not something this class can reach.
+ * Sale_lib::add_item_kit(), which marks their ids the same way.
  *
- * NOT ALL OR NOTHING
+ * ALL OR NOTHING
  *
- * A kit goes in as several lines. When one of them cannot be added the answer is false and the
- * lines that did go in STAY in the cart, as at the till. A caller that needs all or nothing keeps
- * the cart it had and puts it back, as Sales_agent_pricing::quote() does line by line.
- *
- * It does not catch what Sale_lib throws either: each caller already decides what a failure means
- * for its own screen.
+ * A kit goes in as several lines. When one of them cannot be added -- or Sale_lib throws halfway --
+ * the cart is put back exactly as it was and the answer is false: a half kit never stays behind.
+ * It used to stay, and an order ticket's tab was then autosaved with the kit's representative item
+ * and no ingredients, and the same dish (still unbilled) was added again on every redraw. What was
+ * thrown is logged as critical and not passed on: each caller only has to read the boolean.
  */
 class Register_line_adder
 {
@@ -70,7 +69,8 @@ class Register_line_adder
      *
      * @param array{include_deleted?: bool, discount?: string, discount_type?: int, merge_kit_discount?: bool} $options
      *
-     * @return bool false when the product, or any line of a kit, could not be added
+     * @return bool false when the product, or any line of a kit, could not be added; the cart is
+     *              then exactly as it was before the call
      */
     public function add(Sale_lib $sale_lib, int $item_id, string $quantity, int $item_location, array $options = []): bool
     {
@@ -78,6 +78,30 @@ class Register_line_adder
             return false;
         }
 
+        $before = $sale_lib->get_cart();
+
+        try {
+            $added = $this->add_lines($sale_lib, $item_id, $quantity, $item_location, $options);
+        } catch (Throwable $e) {
+            log_message('critical', 'Register_line_adder (item ' . $item_id . '): ' . $e->getMessage());
+            $added = false;
+        }
+
+        if (! $added) {
+            $sale_lib->set_cart($before);
+        }
+
+        return $added;
+    }
+
+    /**
+     * The lines themselves; add() keeps the cart it had and puts it back when this answers false
+     * or throws.
+     *
+     * @param array{include_deleted?: bool, discount?: string, discount_type?: int, merge_kit_discount?: bool} $options
+     */
+    private function add_lines(Sale_lib $sale_lib, int $item_id, string $quantity, int $item_location, array $options): bool
+    {
         $include_deleted    = (bool) ($options['include_deleted'] ?? false);
         $discount           = self::decimal_or_zero((string) ($options['discount'] ?? '0'));
         $discount_type      = (int) ($options['discount_type'] ?? PERCENT);

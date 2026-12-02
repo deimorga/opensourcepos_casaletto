@@ -16,6 +16,7 @@ use CodeIgniter\Test\DatabaseTestTrait;
 use CodeIgniter\Test\Mock\MockSession;
 use Config\OSPOS;
 use Config\Services;
+use RuntimeException;
 
 /**
  * One product into a register cart, the way the till adds it (App\Libraries\Register_line_adder):
@@ -312,6 +313,74 @@ final class RegisterLineAdderTest extends CIUnitTestCase
         $line = $this->onlyLine();
         $this->assertSame($deleted, (int) $line['item_id']);
         $this->assertSame(self::PREFIX . 'borrado', $line['name']);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // All or nothing
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * A kit whose second ingredient can no longer be sold fails halfway: its representative item
+     * and its first ingredient went in. All of it comes back out, and what the cart already had
+     * stays exactly as it was.
+     */
+    public function testAKitThatFailsHalfwayLeavesTheCartAsItWas(): void
+    {
+        $already = $this->makeItem('ya en la cuenta', '10.00');
+        $first   = $this->makeItem('primero', '10.00');
+        $deleted = $this->makeItem('borrado', '10.00', null, ITEM, HAS_STOCK, 1);
+        $kitItem = $this->makeKit('combo roto', '30.00', [[$first, '1'], [$deleted, '1']]);
+
+        $this->assertTrue($this->adder->add($this->saleLib, $already, '2', self::LOCATION));
+        $before = $this->saleLib->get_cart();
+
+        $this->assertFalse($this->adder->add($this->saleLib, $kitItem, '2', self::LOCATION));
+
+        $this->assertSame($before, $this->saleLib->get_cart());
+    }
+
+    /**
+     * Whatever Sale_lib throws halfway is not passed on: the answer is false and the cart is put
+     * back.
+     */
+    public function testWhatSaleLibThrowsHalfwayIsUndoneAndAnsweredFalse(): void
+    {
+        $bread   = $this->makeItem('pan', '10.00');
+        $kitItem = $this->makeKit('combo', '30.00', [[$bread, '1']]);
+
+        $throwing = new class () extends Sale_lib {
+            public function add_item_kit(string $external_item_kit_id, int $item_location, float $discount, string $discount_type, bool $kit_price_option, bool $kit_print_option, ?string &$stock_warning, string $quantity_multiplier = '1', array $ancestor_kit_ids = []): bool
+            {
+                parent::add_item_kit($external_item_kit_id, $item_location, $discount, $discount_type, $kit_price_option, $kit_print_option, $stock_warning, $quantity_multiplier, $ancestor_kit_ids);
+
+                throw new RuntimeException('falla a mitad del combo');
+            }
+        };
+
+        $this->assertFalse($this->adder->add($throwing, $kitItem, '1', self::LOCATION));
+        $this->assertSame([], $throwing->get_cart());
+    }
+
+    /**
+     * The order-ticket defect the all-or-nothing closes: a dish that is a broken kit is reported
+     * skipped and leaves nothing in the cart, so there is no half kit to autosave and re-add on the
+     * next redraw.
+     */
+    public function testAnOrderTicketDishThatIsABrokenKitLeavesNothingBehind(): void
+    {
+        $first   = $this->makeItem('primero', '10.00');
+        $gone    = $this->makeItem('ingrediente perdido', '10.00');
+        $kitItem = $this->makeKit('combo roto', '30.00', [[$first, '1'], [$gone, '1']]);
+        $this->db->table('items')->where('item_id', $gone)->update(['deleted' => 1]);
+
+        $ticket          = model(Order_ticket::class, false)->create_ticket(self::PREFIX . 'mesa', self::LOCATION, 1);
+        $this->tickets[] = $ticket;
+        model(Order_ticket_line::class, false)->add_line($ticket, $kitItem, self::PREFIX . 'combo roto', '1', '30.00', '', 1);
+
+        $pulled = (new Order_ticket_register())->add_unbilled_to_cart($this->saleLib, $ticket, self::LOCATION);
+
+        $this->assertSame(['added' => [], 'skipped' => 1], $pulled);
+        $this->assertSame([], $this->saleLib->get_cart());
     }
 
     public function testWhatIsNotAProductOrNotAQuantityIsNotAdded(): void
