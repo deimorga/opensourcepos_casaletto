@@ -802,6 +802,8 @@ final class SalesAgentControllerTest extends CIUnitTestCase
         $this->assertSame('cancelar', $row['utterance']);
         $this->assertSame(0, (int) $row['sales_agent_order_id']);
 
+        // The next message is typed: the recording is no longer in the request.
+        service('superglobals')->setFilesArray([]);
         $order_id = $this->openOrderWithABurger();
         $this->speak('¡Aprobar!');
         $this->send('message');
