@@ -192,6 +192,8 @@ if (!empty($order_ticket_changes['lines'])) { ?>
 
     <?php $tabindex = 0; ?>
 
+    <?php if (!empty($sales_agent)) { echo view('sales/agent_panel', ['sales_agent' => $sales_agent]); } ?>
+
     <?php if (!$is_presale_delivery) { ?>
     <?= form_open("$controller_name/add", ['id' => 'add_item_form', 'class' => 'form-horizontal panel panel-default']) ?>
         <div class="panel-body form-group">
