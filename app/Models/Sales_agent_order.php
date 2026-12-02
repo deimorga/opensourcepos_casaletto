@@ -1,0 +1,182 @@
+<?php
+
+namespace App\Models;
+
+use CodeIgniter\Model;
+
+/**
+ * The proposed order of the sales agent: what a seller dictated or typed, held OUTSIDE the cart until
+ * they approve it. It is not a sale and not a comanda.
+ *
+ * It belongs to one browser session, through the SHA-256 of a token kept in the session: the cart
+ * itself lives in the session, so the order that goes with it must be found by the same key.
+ *
+ * Statuses are stable codes and never labels, like every other status in this schema.
+ *
+ * See docs/Tecnico/agente-de-ventas-contratos.md sections 2 and 4.
+ */
+class Sales_agent_order extends Model
+{
+    public const STATUS_OPEN      = 'open';
+    public const STATUS_APPLIED   = 'applied';
+    public const STATUS_CANCELLED = 'cancelled';
+    public const STATUS_EXPIRED   = 'expired';
+    public const STATUS_FAILED    = 'failed';
+
+    /**
+     * An open order untouched for this long is abandoned: a seller who left the till for a while.
+     */
+    public const EXPIRY_MINUTES = 30;
+
+    /**
+     * Lines one order may hold.
+     */
+    public const MAX_LINES = 50;
+
+    /**
+     * The only columns set_status() accepts besides the status itself.
+     */
+    private const STATUS_EXTRAS = ['approved_via', 'applied_at', 'sale_id'];
+
+    protected $table            = 'sales_agent_orders';
+    protected $primaryKey       = 'sales_agent_order_id';
+    protected $useAutoIncrement = true;
+    protected $returnType       = 'array';
+    protected $useSoftDeletes   = false;
+
+    /**
+     * Must stay identical to Migration_AddSalesAgent::WRITABLE_COLUMNS_ORDERS: CodeIgniter drops any
+     * field missing from here without raising anything. There is a test that compares the two.
+     */
+    protected $allowedFields = [
+        'employee_id',
+        'session_token_hash',
+        'dinner_table_id',
+        'sale_id',
+        'status',
+        'pending_questions',
+        'next_question_id',
+        'approved_via',
+        'created_at',
+        'updated_at',
+        'applied_at',
+    ];
+
+    // created_at and updated_at are written by hand: updated_at is also what expiry is measured from.
+    protected $useTimestamps = false;
+
+    /**
+     * One order, or null. `pending_questions` comes back decoded: always an array, empty when there
+     * are none.
+     */
+    public function get_order(int $order_id): ?array
+    {
+        $row = $this->where($this->primaryKey, $order_id)->first();
+
+        return $row === null ? null : $this->decode($row);
+    }
+
+    /**
+     * The open order of this session token, or null.
+     *
+     * Expires lazily: an order untouched for EXPIRY_MINUTES is marked expired here, on the way in,
+     * and null is answered. There is no job that does it, on purpose (nothing runs in the host).
+     */
+    public function get_open(string $session_token_hash): ?array
+    {
+        $row = $this->where('session_token_hash', $session_token_hash)
+            ->where('status', self::STATUS_OPEN)
+            ->orderBy($this->primaryKey, 'DESC')
+            ->first();
+
+        if ($row === null) {
+            return null;
+        }
+
+        $updated = strtotime((string) $row['updated_at']);
+
+        if ($updated === false || $updated < time() - self::EXPIRY_MINUTES * 60) {
+            $this->set_status((int) $row[$this->primaryKey], self::STATUS_EXPIRED);
+
+            return null;
+        }
+
+        return $this->decode($row);
+    }
+
+    /**
+     * Opens a new order and returns its id.
+     */
+    public function create_open(int $employee_id, string $session_token_hash, ?int $dinner_table_id): int
+    {
+        $now = date('Y-m-d H:i:s');
+
+        return (int) $this->insert([
+            'employee_id'        => $employee_id,
+            'session_token_hash' => $session_token_hash,
+            'dinner_table_id'    => $dinner_table_id,
+            'sale_id'            => null,
+            'status'             => self::STATUS_OPEN,
+            'pending_questions'  => null,
+            'next_question_id'   => 1,
+            'created_at'         => $now,
+            'updated_at'         => $now,
+        ], true);
+    }
+
+    /**
+     * Marks the order as used just now, so it does not expire while somebody is working on it.
+     */
+    public function touch(int $order_id): void
+    {
+        $this->db->table($this->table)
+            ->where($this->primaryKey, $order_id)
+            ->update(['updated_at' => date('Y-m-d H:i:s')]);
+    }
+
+    /**
+     * Replaces the open questions. `$next_question_id` is stored with them: ids are never reused
+     * inside one order, or an answer to an old question could land on a new one.
+     *
+     * @param list<array> $questions
+     */
+    public function save_questions(int $order_id, array $questions, int $next_question_id): void
+    {
+        $this->db->table($this->table)
+            ->where($this->primaryKey, $order_id)
+            ->update([
+                'pending_questions' => $questions === [] ? null : json_encode(array_values($questions), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'next_question_id'  => $next_question_id,
+                'updated_at'        => date('Y-m-d H:i:s'),
+            ]);
+    }
+
+    /**
+     * @param array{approved_via?: string, applied_at?: string, sale_id?: int|null} $extra
+     */
+    public function set_status(int $order_id, string $status, array $extra = []): void
+    {
+        $set = ['status' => $status, 'updated_at' => date('Y-m-d H:i:s')];
+
+        foreach (self::STATUS_EXTRAS as $column) {
+            if (array_key_exists($column, $extra)) {
+                $set[$column] = $extra[$column];
+            }
+        }
+
+        $this->db->table($this->table)
+            ->where($this->primaryKey, $order_id)
+            ->update($set);
+    }
+
+    private function decode(array $row): array
+    {
+        $decoded = $row['pending_questions'] === null || $row['pending_questions'] === ''
+            ? []
+            : json_decode((string) $row['pending_questions'], true);
+
+        $row['pending_questions'] = is_array($decoded) ? $decoded : [];
+
+        return $row;
+    }
+}

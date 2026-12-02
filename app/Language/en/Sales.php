@@ -281,4 +281,6 @@ return [
     "no_open_cashup"        => "No cash-up shift is open. Open one in Cash Ups to take payments.",
     "no_open_cashup_banner" => "No cash-up shift is open: nothing can be charged until one is.",
     "open_cashup_link"      => "Open a shift in Cash Ups",
+    // Label of the sales_agent subpermission in the employees form (2026-12-02)
+    "agent"                 => "Sales agent",
 ];

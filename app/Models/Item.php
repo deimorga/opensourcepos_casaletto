@@ -579,12 +579,12 @@ class Item extends Model
      * cannot order. The server checks this on every add: the id comes from a form, and a form can be
      * edited.
      *
-     * @return array{item_id: string, name: string, unit_price: string, item_type: string}|null
+     * @return array{item_id: string, name: string, unit_price: string, item_type: string, unit_of_measure: ?string, item_number: ?string}|null
      */
     public function get_orderable(int $item_id): ?array
     {
         $row = $this->db->table('items')
-            ->select('item_id, name, unit_price, item_type')
+            ->select('item_id, name, unit_price, item_type, unit_of_measure, item_number')
             ->where('item_id', $item_id)
             ->where('deleted', 0)
             ->whereIn('item_type', self::ORDERABLE_ITEM_TYPES)
@@ -592,6 +592,26 @@ class Item extends Model
             ->getRowArray();
 
         return $row ?: null;
+    }
+
+    /**
+     * The whole sellable catalogue, ordered by item_id, for the menu the sales agent's model reads.
+     * Same filter as get_orderable(): not deleted, and of a type that needs no price typed at the till.
+     *
+     * Ordered by item_id and not by name on purpose: the menu is sent as a cached block of the prompt,
+     * and a stable order keeps the cache valid until the catalogue really changes.
+     *
+     * @return list<array{item_id: string, name: string, category: string, unit_price: string, unit_of_measure: ?string, item_number: ?string, item_type: string}>
+     */
+    public function get_orderable_catalog(): array
+    {
+        return $this->db->table('items')
+            ->select('item_id, name, category, unit_price, unit_of_measure, item_number, item_type')
+            ->where('deleted', 0)
+            ->whereIn('item_type', self::ORDERABLE_ITEM_TYPES)
+            ->orderBy('item_id', 'ASC')
+            ->get()
+            ->getResultArray();
     }
 
     /**
