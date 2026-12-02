@@ -23,6 +23,9 @@ return [
     // --- panel ---
 
     // --- voice ---
+    'voice_too_long'  => 'La grabación es demasiado larga. Mantén el botón menos tiempo o escríbelo.',
+    'voice_bad_audio' => 'No se pudo leer la grabación. Vuelve a intentarlo o escríbelo.',
+    'voice_empty'     => 'No se entendió nada; vuelve a intentarlo o escríbelo.',
 
     // --- config ---
 ];
