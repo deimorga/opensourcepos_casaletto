@@ -126,7 +126,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
 
         $this->assertRefused('not_found', $result, $cart);
         $this->assertNull($result['order']);
-        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->status($order));
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order));
     }
 
     public function testAnOrderAlreadyAppliedOrCancelledIsNotOpen(): void
@@ -155,7 +155,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $cart = $this->seedCart();
 
         $this->assertRefused('expired', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
-        $this->assertSame(Sales_agent_order::STATUS_EXPIRED, $this->status($order));
+        $this->assertSame(Sales_agent_order::STATUS_EXPIRED, $this->orderStatus($order));
 
         $this->assertRefused('expired', $this->register->apply($this->saleLib, $order, $this->context()), $cart, 'Already marked: still expired.');
     }
@@ -238,7 +238,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $shown = array_column(model(Sales_agent_order_line::class, false)->get_lines($order), 'unit_price_shown', 'item_id');
         $this->assertSame(0, bccomp((string) $shown[$item], '12.50', 2), 'The changed line shows the new price.');
         $this->assertSame(0, bccomp((string) $shown[$same], '10.00', 2));
-        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->status($order));
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order));
 
         $this->assertTrue($this->register->apply($this->saleLib, $order, $this->context())['ok'], 'Approved again at the new price, it loads.');
     }
@@ -260,7 +260,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         $cart = $this->seedCart();
 
         $this->assertRefused('add_failed', $this->register->apply($this->saleLib, $order, $this->context()), $cart);
-        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->status($order));
+        $this->assertSame(Sales_agent_order::STATUS_OPEN, $this->orderStatus($order));
     }
 
     public function testAQuantityThatIsNotAPositiveNumberIsNotLoaded(): void
@@ -436,7 +436,7 @@ final class SalesAgentRegisterTest extends CIUnitTestCase
         return $quantities;
     }
 
-    private function status(int $order): string
+    private function orderStatus(int $order): string
     {
         return (string) model(Sales_agent_order::class, false)->get_order($order)['status'];
     }
