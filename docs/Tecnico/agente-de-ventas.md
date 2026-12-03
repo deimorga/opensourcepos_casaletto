@@ -791,7 +791,7 @@ terminar se marca `deleted = 1` y no se borra, porque pedidos y ventas de prueba
 | Micrófono denegado | `getUserMedia` rechaza con `NotAllowedError` | Aviso «El micrófono no está disponible…», no se envía nada, el texto sigue habilitado |
 | Cancelar | Botón Cancelar | `state: null`, cuenta intacta |
 | Agente apagado | Interruptor apagado | Sin panel, F9 libre, POST directo responde `disabled`, buscador y cuenta normales |
-| Cobrar | Venta POS 990029 en efectivo con las líneas del agente | Recibo correcto |
+| Cobrar | Venta POS 990029 en efectivo con las líneas del agente | Recibo correcto; en la base, los pedidos 1 y 2 quedaron `applied` con `sale_id = 990029` y los 3 y 4 `cancelled` sin venta (consulta de solo lectura de infraestructura) |
 | Hosts | `/`, `/sales_agent/message`, `/migrate` sin sesión en los cinco hosts | Raíces 200 (plataforma 302 a su login); las otras dos rutas 404 |
 | Consola | Mensajes del navegador durante todo lo anterior | Sin errores (solo avisos de accesibilidad heredados de la caja) |
 
