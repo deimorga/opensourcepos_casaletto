@@ -1,8 +1,10 @@
 # Alcance funcional — Agente de ventas: vender hablando o escribiendo
 
-> **Estado (2026-12-02):** **diseño aprobado para construir; en construcción.** Recoge lo que el
-> dueño definió el 2026-11-07 y el 2026-12-01. Lo que está marcado «propuesto» lo propone este documento y espera su
-> visto bueno; lo marcado «decidido» ya lo dijo él. Nada de esto existe todavía en ningún negocio.
+> **Estado (2026-12-03):** **la entrega 1 (modo simulado) está en staging y certificada.** Funciona
+> de punta a punta con un simulador en lugar del modelo y del servicio de voz; falta conectar los
+> servicios reales (entregas 2 y 3). En producción no existe todavía. Recoge lo que el dueño definió
+> el 2026-11-07 y el 2026-12-01. Lo que está marcado «propuesto» lo propone este documento y espera su
+> visto bueno; lo marcado «decidido» ya lo dijo él.
 >
 > Documento hermano: `docs/Tecnico/agente-de-ventas.md`. El punto de partida fue
 > `docs/Contexto Agente IA ejecutor para OSPOS (handoff a Claude Code).md`.
@@ -269,13 +271,34 @@ entra nada.
 El piloto se mide con tres números: cuántos pedidos dictados se aprueban sin corregir, cuánto tarda
 el agente en responder, y cuántas veces el cajero abandona el agente y termina por la caja.
 
-**Estado y fechas (al 2026-12-02, estimadas).** La construcción empezó el 2026-12-02, con agentes de
-inteligencia artificial trabajando en paralelo sobre un diseño común; nada está todavía en staging
-ni en producción.
+**Estado y fechas (al 2026-12-03).** La construcción empezó el 2026-12-02, con agentes de
+inteligencia artificial trabajando en paralelo sobre un diseño común. La entrega 1 llegó a staging
+el 2026-12-02 y se certificó con el navegador el 2026-12-03, cuatro días antes de lo estimado. En
+producción no hay nada todavía.
+
+**Lo que se comprobó en staging el 2026-12-03** (negocio Casaletto, con un empleado de prueba):
+
+- Escribir un pedido con productos que se parecen («2 sandwich casaletto y 1 jugo de mora») trae la
+  pregunta «¿cuál de estos?» para cada uno; al elegir, el total del pedido es el correcto ($63.800).
+- «Aprobar» carga a la cuenta los combos con su receta y el mismo total que mostraba el panel. Los
+  avisos de inventario salen igual que cuando se vende a mano.
+- Recargar la página después de aprobar no carga el pedido dos veces.
+- Si el pedido cambia entre que se mira y se aprueba (otra pestaña, otro clic), no se carga: avisa
+  «El pedido cambió mientras lo revisaba» y deja revisarlo de nuevo.
+- Un pedido sin aprobar sigue ahí pasados más de 5 minutos.
+- Mientras el agente piensa, la caja sigue respondiendo: el buscador de productos contestó en
+  0,2 segundos con el agente ocupado. Una respuesta de 20 segundos llega completa.
+- El lector de código de barras no aprueba el pedido sin querer, y Esc dentro del panel no cancela
+  la venta.
+- Hablar (mantener F9) graba, envía el audio y arma el pedido. Si el navegador no da permiso al
+  micrófono, lo dice y deja escribir.
+- Cancelar borra el pedido propuesto y no toca la cuenta.
+- Con el agente apagado, la pantalla de Ventas queda exactamente como antes.
+- Se cobró una venta con líneas cargadas por el agente sin ningún problema.
 
 | Entrega | Fecha estimada | Qué hace falta del dueño |
 |---|---|---|
-| 1. Modo simulado, en staging | alrededor del 7 de diciembre | Probar el panel y confirmar D11–D14 |
+| 1. Modo simulado, en staging | **hecha (2026-12-03)** | Probarlo él mismo y confirmar D11–D14 |
 | 2. Modelo real | 8 o 9 de diciembre | La clave de Anthropic (recarga mínima USD 5) |
 | 3. Voz real y salida al piloto | prueba el 10; piloto entre el 14 y el 17 de diciembre | Las 40 frases grabadas, las cuentas de voz, la certificación en staging y autorizar la noche del despliegue |
 

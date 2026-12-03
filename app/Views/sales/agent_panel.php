@@ -233,6 +233,13 @@ if (($sales_agent['status'] ?? '') === 'ready') {
         margin: 2px 4px 2px 0;
     }
 
+    /* «Omitir» is a btn-link: the theme paints links green, unreadable on the question's blue. */
+    #sales_agent_panel .sales-agent-question .btn-link {
+        color: inherit;
+        font-weight: bold;
+        text-decoration: underline;
+    }
+
     #sales_agent_panel .sales-agent-weight {
         display: inline-table;
         width: 12em;

@@ -765,6 +765,49 @@ en CI; la sesión principal integra, despliega y certifica en staging con el nav
 | Revisión de seguridad | Negocios autorizados por la plataforma, techo diario, una petición a la vez, límite por minuto en la base, retención | Corregido (`64fd68bbc`) |
 
 Las dos revisiones las hicieron agentes que no escribieron el código; ninguna encontró un defecto
-grave. CI en verde en cada integración. Sigue: despliegue a staging en modo simulado y certificación
-con el navegador (CSRF, desbloqueo de la sesión, micrófono, la prueba de 20 s de infraestructura).
+grave. CI en verde en cada integración.
+
+### 19.1 Certificación en staging (2026-12-03)
+
+Desplegado a staging el 2026-12-02 (corrida 46932547250, `1040cbd6c`, simuladores activos) y
+certificado el 2026-12-03 con Chrome manejado por el MCP de DevTools, sobre el negocio Casaletto,
+con un empleado de prueba `prueba_agente` (person_id 15, todos los permisos) que creó
+infraestructura a partir de un hash bcrypt; la contraseña no salió de la sesión que certificó. Al
+terminar se marca `deleted = 1` y no se borra, porque pedidos y ventas de prueba apuntan a su
+`person_id`.
+
+| Qué | Cómo se probó | Resultado |
+|---|---|---|
+| Espera larga (20 s) | `SALES_AGENT_FAKE_DELAY_MS=20000` puesto por infraestructura; POST `sales_agent/message` a las 05:31:54Z | 200 en 20,36 s en el navegador, 20.132 ms en Traefik. Nada corta la espera. Valor devuelto a 0 después |
+| La sesión no bloquea | GET `/sales/itemSearch` a los 4 s, con el agente esperando | 200 en 198 ms (53 ms en Traefik) |
+| Varias opciones | «2 sandwich casaletto y 1 jugo de mora» | Dos preguntas `choice`; elegidas, total $63.800 = 2 × 27.900 + 8.000 |
+| Aprobar | Botón Aprobar | Combos cargados con su receta (16 líneas con componentes), mismo total; avisos de inventario como en la caja |
+| F5 tras aprobar | Recarga de `/sales/agentApply` (reenvía el POST) | «Ese pedido ya se había cargado a la cuenta.»; nada duplicado |
+| `changed` | Formulario de aprobar enviado a mano con la versión anterior a una edición de cantidad | «El pedido cambió mientras lo revisaba…»; cuenta intacta, pedido sigue abierto |
+| Más de 5 minutos | Pedido armado a las 05:33:46Z, retomado a las 05:39:21Z (con un reinicio del contenedor en medio) | Sigue abierto y editable |
+| Lector de códigos | Pedido listo, foco en `#item`, código + Enter | No aprueba; el pedido sigue pendiente |
+| Esc en el panel | Esc con el foco en el cuadro del agente y la cuenta con productos | La venta no se cancela |
+| Voz | `getUserMedia` sustituido por un oscilador; F9 mantenida 2 s | `FormData` con `audio` y `csrf_ospos_v4`, 200, transcripción simulada convertida en pedido |
+| Micrófono denegado | `getUserMedia` rechaza con `NotAllowedError` | Aviso «El micrófono no está disponible…», no se envía nada, el texto sigue habilitado |
+| Cancelar | Botón Cancelar | `state: null`, cuenta intacta |
+| Agente apagado | Interruptor apagado | Sin panel, F9 libre, POST directo responde `disabled`, buscador y cuenta normales |
+| Cobrar | Venta POS 990029 en efectivo con las líneas del agente | Recibo correcto |
+| Hosts | `/`, `/sales_agent/message`, `/migrate` sin sesión en los cinco hosts | Raíces 200 (plataforma 302 a su login); las otras dos rutas 404 |
+| Consola | Mensajes del navegador durante todo lo anterior | Sin errores (solo avisos de accesibilidad heredados de la caja) |
+
+Un hallazgo corregido: «Omitir» es un `btn-link` y el tema pinta los enlaces de verde, ilegible
+sobre el azul de la pregunta; ahora hereda el color, en negrita y subrayado. Las cantidades salen
+como «2.000» porque siguen `quantity_decimals` del negocio, igual que el recibo: no es un defecto.
+
+En staging no hay combos con componentes borrados (consulta de solo lectura de infraestructura,
+0 filas); producción queda por mirar.
+
+**Lección para desplegar con el agente encendido.** El 2026-12-03 infraestructura recreó `ospos`
+con una petición del agente en curso. El contenedor viejo la terminó (Apache para con `SIGWINCH`,
+parada ordenada, y `stop_grace_period` es 90 s), pero la señal interrumpió el `usleep()` del
+simulador, que respondió a los 16 s en vez de 20. Con el modelo real, la señal puede llegar al
+proceso que espera la red. Antes de recrear con el agente encendido, mirar en Traefik que no haya
+peticiones a `sales_agent/*` en curso.
+
+Sigue: que el dueño lo pruebe en staging (D11–D14) y la Fase 4 con la clave de Anthropic.
 
