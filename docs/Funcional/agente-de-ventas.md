@@ -2,7 +2,8 @@
 
 > **Estado (2026-12-03):** **la entrega 1 (modo simulado) está en staging y certificada.** Funciona
 > de punta a punta con un simulador en lugar del modelo y del servicio de voz; falta conectar los
-> servicios reales (entregas 2 y 3). En producción no existe todavía. Recoge lo que el dueño definió
+> servicios reales (entregas 2 y 3). El dueño la probó en staging y confirmó D11–D14 el mismo día.
+> En producción no existe todavía. Recoge lo que el dueño definió
 > el 2026-11-07 y el 2026-12-01. Lo que está marcado «propuesto» lo propone este documento y espera su
 > visto bueno; lo marcado «decidido» ya lo dijo él.
 >
@@ -35,7 +36,7 @@ En la pantalla de Ventas, encima del buscador de productos, aparece un panel «A
 para escribir y un botón de micrófono. Usa el mismo estilo del resto de la pantalla. Solo lo ve
 quien tiene el permiso (§3.9) y solo en los negocios que lo tienen encendido.
 
-*(Propuesto: un panel dentro de la pantalla en vez de una ventana flotante. El pedido propuesto es
+*(Decidido 2026-12-03, D13: un panel dentro de la pantalla en vez de una ventana flotante. El pedido propuesto es
 una tabla y necesita el ancho; y este sistema mantiene una sola línea visual.)*
 
 ### 3.2 Hablar
@@ -44,7 +45,7 @@ El vendedor **mantiene presionado** el botón del micrófono (o la tecla F9), di
 Mientras lo mantiene, un indicador muestra que el micrófono está oyendo. Al soltar, el sistema
 escribe en pantalla **lo que entendió**, para que el vendedor lo vea antes de cualquier otra cosa.
 
-*(Propuesto: «mantener presionado para hablar», y no un micrófono siempre abierto. En un restaurante
+*(Decidido 2026-12-03, D11: «mantener presionado para hablar», y no un micrófono siempre abierto. En un restaurante
 hay ruido y clientes hablando; el micrófono solo debe oír cuando el vendedor quiere, y la voz de los
 clientes no tiene por qué salir del local.)*
 
@@ -112,7 +113,7 @@ responde o se omite ese producto.
 no tiene forma de aprobar por su cuenta. Es como una transacción lista en memoria: el «guardar» lo
 da una persona.
 
-*(Propuesto: aprobar con el botón, o diciendo únicamente la palabra «aprobar» —o «confirmar»— con
+*(Decidido 2026-12-03, D12: aprobar con el botón, o diciendo únicamente la palabra «aprobar» —o «confirmar»— con
 el micrófono presionado. Una frase más larga que contenga esa palabra no aprueba: se toma como una
 instrucción más. Igual con «cancelar». **Enter no aprueba:** el lector de códigos de barras pulsa
 Enter después de cada lectura, y un pedido se cargaría sin que nadie lo mirara.)*
@@ -224,10 +225,10 @@ entra nada.
 | D8 | El piloto es en Casaletto. | Decidido 2026-12-01 |
 | D9 | El agente actúa con los permisos del empleado y deja rastro de quién aprobó. | Decidido 2026-11-07 |
 | D10 | La caja manual siempre funciona, con o sin agente. | Decidido 2026-11-07 |
-| D11 | Mantener presionado para hablar; el micrófono no queda abierto. | Propuesto |
-| D12 | Se puede aprobar por voz, solo con la palabra exacta. | Propuesto |
-| D13 | Panel dentro de la pantalla de Ventas, no ventana flotante. | Propuesto |
-| D14 | El audio no se guarda; el texto de lo dicho, sí. | Propuesto |
+| D11 | Mantener presionado para hablar; el micrófono no queda abierto. | Decidido 2026-12-03 |
+| D12 | Se puede aprobar por voz, solo con la palabra exacta. | Decidido 2026-12-03 |
+| D13 | Panel dentro de la pantalla de Ventas, no ventana flotante. | Decidido 2026-12-03 |
+| D14 | El audio no se guarda; el texto de lo dicho, sí. | Decidido 2026-12-03 |
 | D15 | El agente usa el modelo más económico de Claude (Haiku 5.5): alrededor de USD 1 al mes al ritmo del piloto. Si en la prueba no entiende bien la carta, se sube al siguiente. | Decidido 2026-12-01 |
 
 ## 6. Lo que el dueño tiene que decidir
@@ -296,9 +297,17 @@ producción no hay nada todavía.
 - Con el agente apagado, la pantalla de Ventas queda exactamente como antes.
 - Se cobró una venta con líneas cargadas por el agente sin ningún problema.
 
+**La prueba del dueño (2026-12-03).** El dueño probó el panel en staging con su propia mano: escribió
+un pedido, el agente lo encontró en la carta, y lo aprobó **diciendo «aprobar»** con F9 presionada;
+el pedido entró a la cuenta. Para esa prueba el simulador de voz devolvía siempre «aprobar». Quedó
+claro qué es real y qué es simulado en esta entrega: el micrófono **sí graba** y envía el audio; lo
+que todavía no existe es quien lo convierta en texto (entrega 3), ni la inteligencia que entiende
+frases libres (entrega 2): hoy el texto se empareja palabra por palabra con los nombres de la carta.
+Con eso confirmó D11–D14.
+
 | Entrega | Fecha estimada | Qué hace falta del dueño |
 |---|---|---|
-| 1. Modo simulado, en staging | **hecha (2026-12-03)** | Probarlo él mismo y confirmar D11–D14 |
+| 1. Modo simulado, en staging | **hecha (2026-12-03)** | Hecho: el dueño la probó el 2026-12-03 y confirmó D11–D14 |
 | 2. Modelo real | 8 o 9 de diciembre | La clave de Anthropic (recarga mínima USD 5) |
 | 3. Voz real y salida al piloto | prueba el 10; piloto entre el 14 y el 17 de diciembre | Las 40 frases grabadas, las cuentas de voz, la certificación en staging y autorizar la noche del despliegue |
 

@@ -809,5 +809,11 @@ simulador, que respondió a los 16 s en vez de 20. Con el modelo real, la señal
 proceso que espera la red. Antes de recrear con el agente encendido, mirar en Traefik que no haya
 peticiones a `sales_agent/*` en curso.
 
-Sigue: que el dueño lo pruebe en staging (D11–D14) y la Fase 4 con la clave de Anthropic.
+**Prueba del dueño (2026-12-03).** Con `prueba_agente` reactivado con otra contraseña (otra vez
+solo la huella a infraestructura) y `SALES_AGENT_FAKE_TRANSCRIPT=aprobar` en el `.env` de staging,
+el dueño armó un pedido por texto y lo aprobó con F9: la palabra exacta lo cargó a la cuenta.
+Confirmó D11–D14 (documento funcional §5). Al terminar se pidió a infraestructura quitar la variable y volver a marcar
+`prueba_agente` con `deleted = 1`.
+
+Sigue: la Fase 4 con la clave de Anthropic.
 
